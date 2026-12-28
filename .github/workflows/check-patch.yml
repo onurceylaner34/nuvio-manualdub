@@ -1,0 +1,26 @@
+name: Dublaj kaynak kontrolü
+on:
+  push:
+    paths:
+      - ManualDub.patch
+      - verify-feature.py
+      - .github/workflows/check-patch.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: NuvioMedia/NuvioTV
+          ref: 29184842c62eedffd60082ff250f060303b7492e
+          path: upstream
+      - name: Apply and verify
+        working-directory: upstream
+        run: |
+          git apply --check ../ManualDub.patch
+          git apply ../ManualDub.patch
+          python3 ../verify-feature.py
