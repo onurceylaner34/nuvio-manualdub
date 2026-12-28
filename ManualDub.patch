@@ -1,0 +1,1254 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 5987ec8..3b7f26a 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -1,4 +1,4 @@
+-plugins {
++﻿plugins {
+     alias(libs.plugins.android.application)
+     alias(libs.plugins.kotlin.android)
+     alias(libs.plugins.kotlin.compose)
+@@ -179,8 +179,8 @@ android {
+         buildConfigField("String", "SENTRY_DSN", buildConfigString(sentryDsn))
+ 
+         // In-app updater (GitHub Releases)
+-        buildConfigField("String", "GITHUB_OWNER", "\"NuvioMedia\"")
+-        buildConfigField("String", "GITHUB_REPO", "\"NuvioTV\"")
++        buildConfigField("String", "GITHUB_OWNER", "\"onurceylaner34\"")
++        buildConfigField("String", "GITHUB_REPO", "\"nuvio-manualdub\"")
+     }
+ 
+     flavorDimensions += "distribution"
+@@ -225,8 +225,8 @@ android {
+ 
+     buildTypes {
+         debug {
+-            signingConfig = signingConfigs.getByName("release")
+-            isDebuggable = parseBooleanProperty(providers.gradleProperty("debuggable").orNull)
++            signingConfig = signingConfigs.getByName("debug")
++            isDebuggable = true
+             isMinifyEnabled = false
+ 
+             buildConfigField("boolean", "IS_DEBUG_BUILD", "true")
+@@ -250,6 +250,8 @@ android {
+             buildConfigField("String", "SPONSOR_NAMES", buildConfigString(sponsorNames))
+         }
+         release {
++            applicationIdSuffix = ".manualdub"
++            resValue("string", "app_name", "Nuvio Dublaj")
+             isMinifyEnabled = true
+             isShrinkResources = true
+             proguardFiles(
+@@ -368,7 +370,7 @@ android {
+ androidComponents {
+     onVariants(selector().withBuildType("debug")) { variant ->
+         val isPlaystore = variant.productFlavors.any { it.second == "playstore" }
+-        variant.applicationId.set(if (isPlaystore) "com.nuvio.appdebug" else "com.nuviodebug.com")
++        variant.applicationId.set(if (isPlaystore) "com.nuvio.appdebug" else "com.nuvio.tv.manualdub")
+     }
+     // Only the full flavor ships the in-app updater.
+     onVariants(selector().withFlavor("distribution" to "full")) { variant ->
+@@ -401,7 +403,7 @@ composeCompiler {
+     stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose_stability_config.conf"))
+ }
+ 
+-// Globally exclude stock media3 modules — replaced by local :nuvio-exoplayer-engine module
++// Globally exclude stock media3 modules â€” replaced by local :nuvio-exoplayer-engine module
+ configurations.all {
+     exclude(group = "androidx.media3", module = "media3-exoplayer")
+     exclude(group = "androidx.media3", module = "media3-common")
+@@ -537,7 +539,7 @@ dependencies {
+     // ViewModel
+     implementation(libs.lifecycle.viewmodel.compose)
+ 
+-    // Media3 — remaining stock modules from Maven (not forked)
++    // Media3 â€” remaining stock modules from Maven (not forked)
+     implementation(libs.media3.exoplayer.hls)
+     implementation(libs.media3.exoplayer.dash)
+     implementation(libs.media3.exoplayer.smoothstreaming)
+@@ -649,3 +651,4 @@ dependencies {
+ extra["usenetSdkDirectory"] = android.sdkDirectory.absolutePath
+ extra["usenetNdkVersion"] = android.ndkVersion
+ apply(from = rootProject.file("native/usenet/android.gradle.kts"))
++
+diff --git a/app/src/full/java/com/nuvio/tv/updater/UpdatePreferences.kt b/app/src/full/java/com/nuvio/tv/updater/UpdatePreferences.kt
+index 9c45f69..8ba3724 100644
+--- a/app/src/full/java/com/nuvio/tv/updater/UpdatePreferences.kt
++++ b/app/src/full/java/com/nuvio/tv/updater/UpdatePreferences.kt
+@@ -61,7 +61,7 @@ class UpdatePreferences @Inject constructor(
+     }
+ 
+     val autoInstallEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+-        prefs[autoInstallEnabledKey] ?: false
++        prefs[autoInstallEnabledKey] ?: true
+     }
+ 
+     /** Release tag and APK path of the update already downloaded, if any, so it survives the app being closed. */
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
+index 9f1801f..f331a79 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
+@@ -72,6 +72,10 @@ import kotlinx.coroutines.isActive
+ @Composable
+ internal fun AudioSelectionOverlay(
+     visible: Boolean,
++    dubFrameRate: DubFrameRate? = null,
++    onDubFrameRateChange: (DubFrameRate) -> Unit = {},
++    dubCalibration: ManualDub? = null,
++    languageFocusIndex: Int? = null,
+     tracks: List<TrackInfo>,
+     selectedIndex: Int,
+     audioDelayMs: Int,
+@@ -116,11 +120,12 @@ internal fun AudioSelectionOverlay(
+         mutableStateOf<AudioControlFocusTarget?>(null)
+     }
+ 
+-    LaunchedEffect(visible, tracks, selectedIndex) {
++    val focusIndex = languageFocusIndex ?: selectedIndex
++    LaunchedEffect(visible, tracks.isEmpty(), focusIndex) {
+         if (!visible) return@LaunchedEffect
+ 
+         if (tracks.isNotEmpty()) {
+-            val selectedListIndex = tracks.indexOfFirst { it.index == selectedIndex }.takeIf { it >= 0 } ?: 0
++            val selectedListIndex = tracks.indexOfFirst { it.index == focusIndex }.takeIf { it >= 0 } ?: 0
+             listState.scrollToItem(selectedListIndex)
+             delay(120)
+             runCatching { tracksFocusRequester.requestFocus() }
+@@ -198,6 +203,7 @@ internal fun AudioSelectionOverlay(
+                     AudioTracksContent(
+                         tracks = tracks,
+                         selectedIndex = selectedIndex,
++                        focusIndex = focusIndex,
+                         listState = listState,
+                         initialFocusRequester = tracksFocusRequester,
+                         rightFocusRequester = when {
+@@ -215,6 +221,9 @@ internal fun AudioSelectionOverlay(
+                 }
+                 Column(modifier = Modifier.width(268.dp)) {
+                     AudioControlsContent(
++                        dubFrameRate = dubFrameRate,
++                        onDubFrameRateChange = onDubFrameRateChange,
++                        dubCalibration = dubCalibration,
+                         audioDelayMs = audioDelayMs,
+                         audioAmplificationDb = audioAmplificationDb,
+                         isAmplificationAvailable = isAmplificationAvailable,
+@@ -251,6 +260,7 @@ internal fun AudioSelectionOverlay(
+ private fun AudioTracksContent(
+     tracks: List<TrackInfo>,
+     selectedIndex: Int,
++    focusIndex: Int,
+     listState: androidx.compose.foundation.lazy.LazyListState,
+     initialFocusRequester: FocusRequester,
+     rightFocusRequester: FocusRequester,
+@@ -286,7 +296,7 @@ private fun AudioTracksContent(
+                 onClick = { onTrackSelected(track.index) },
+                 rightFocusRequester = rightFocusRequester,
+                 focusRequester = if (
+-                    track.index == selectedIndex || (selectedIndex < 0 && track == tracks.firstOrNull())
++                    track.index == focusIndex || (focusIndex == -1 && track == tracks.firstOrNull())
+                 ) {
+                     initialFocusRequester
+                 } else {
+@@ -397,6 +407,9 @@ private fun AudioTrackCard(
+ 
+ @Composable
+ private fun AudioControlsContent(
++    dubFrameRate: DubFrameRate?,
++    onDubFrameRateChange: (DubFrameRate) -> Unit,
++    dubCalibration: ManualDub?,
+     audioDelayMs: Int,
+     audioAmplificationDb: Int,
+     isAmplificationAvailable: Boolean,
+@@ -447,6 +460,9 @@ private fun AudioControlsContent(
+         canIncreaseCenterMix -> centerPlusFocusRequester
+         else -> belowCenterFocusRequester
+     }
++    val fpsMinus = remember { FocusRequester() }
++    val fpsPlus = remember { FocusRequester() }
++    val calibrationFocus = remember { FocusRequester() }
+     val firstCenterFocusRequester = when {
+         canDecreaseCenterMix -> centerMinusFocusRequester
+         canIncreaseCenterMix -> centerPlusFocusRequester
+@@ -525,7 +541,7 @@ private fun AudioControlsContent(
+             minusLeftFocusRequester = leftFocusRequester,
+             plusLeftFocusRequester = delayPlusLeftFocusRequester,
+             upFocusRequester = null,
+-            downFocusRequester = firstAmpFocusRequester,
++            downFocusRequester = if (dubFrameRate != null) fpsMinus else firstAmpFocusRequester,
+             onDecrease = {
+                 val nextDelayMs = currentDelayMs - AUDIO_DELAY_STEP_MS
+                 onAudioDelayChange(nextDelayMs)
+@@ -556,6 +572,46 @@ private fun AudioControlsContent(
+             }
+         )
+ 
++        if (dubFrameRate != null) {
++            val rates = DubFrameRate.entries
++            AdjustmentSection(
++                title = "FPS senkronu · Görüntü → Ses",
++                valueText = dubFrameRate.label,
++                helperText = "1:1 = normal hız",
++                canDecrease = true,
++                canIncrease = true,
++                minusFocusRequester = fpsMinus,
++                plusFocusRequester = fpsPlus,
++                minusLeftFocusRequester = leftFocusRequester,
++                plusLeftFocusRequester = fpsMinus,
++                upFocusRequester = firstDelayFocusRequester,
++                downFocusRequester = if (dubCalibration != null) calibrationFocus else firstAmpFocusRequester,
++                onDecrease = { onDubFrameRateChange(rates[(dubFrameRate.ordinal + rates.size - 1) % rates.size]) },
++                onIncrease = { onDubFrameRateChange(rates[(dubFrameRate.ordinal + 1) % rates.size]) }
++            )
++        }
++
++        if (dubCalibration != null) {
++            Text(
++                text = dubCalibration.calibrationInfo,
++                style = MaterialTheme.typography.bodySmall,
++                color = Color.White
++            )
++            Card(
++                onClick = dubCalibration::calibrate,
++                modifier = Modifier.fillMaxWidth().focusRequester(calibrationFocus)
++                    .focusProperties { start = leftFocusRequester; up = fpsMinus }
++            ) {
++                Text(dubCalibration.calibrationLabel, modifier = Modifier.padding(10.dp))
++            }
++            Card(
++                onClick = dubCalibration::resetCalibration,
++                modifier = Modifier.fillMaxWidth().focusProperties { start = leftFocusRequester }
++            ) {
++                Text("Senkronu sıfırla", modifier = Modifier.padding(10.dp))
++            }
++        }
++
+         Column(
+             modifier = Modifier.fillMaxWidth(),
+             verticalArrangement = Arrangement.spacedBy(6.dp)
+@@ -570,7 +626,7 @@ private fun AudioControlsContent(
+                 plusFocusRequester = ampPlusFocusRequester,
+                 minusLeftFocusRequester = leftFocusRequester,
+                 plusLeftFocusRequester = ampPlusLeftFocusRequester,
+-                upFocusRequester = firstDelayFocusRequester,
++                upFocusRequester = if (dubCalibration != null) calibrationFocus else firstDelayFocusRequester,
+                 downFocusRequester = firstCenterFocusRequester,
+                 onDecrease = {
+                     val nextDb = currentDb - 1
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
+new file mode 100644
+index 0000000..9b1ad3d
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
+@@ -0,0 +1,120 @@
++package com.nuvio.tv.ui.screens.player
++
++import com.nuvio.tv.ui.screens.player.audiosync.PlaybackPcmListener
++import kotlin.math.abs
++import kotlin.math.ln
++import kotlin.math.sqrt
++
++/** Compares short-lived energy changes only. No samples are retained. */
++internal class DubAlignment {
++    private class Energy : PlaybackPcmListener {
++        private val history = mutableMapOf<Long, Double>()
++        private var bucket = -1L
++        private var power = 0.0
++        private var samples = 0
++        @Volatile var enabled = false
++        override fun wantsPlaybackPcm(mediaTimeUs: Long, durationUs: Long) = enabled
++
++        @Synchronized override fun onPlaybackPcm(mono: FloatArray, frames: Int, sampleRate: Int, mediaTimeUs: Long) {
++            if (!enabled || sampleRate <= 0) return
++            for (i in 0 until frames step 8) {
++                val next = (mediaTimeUs + i * 1000000L / sampleRate) / 40000L
++                if (next != bucket) {
++                    if (samples > 0) history[bucket] = ln(0.000001 + power / samples)
++                    if (abs(next - bucket) > 3) history.clear()
++                    bucket = next
++                    power = 0.0
++                    samples = 0
++                }
++                power += (mono[i] * mono[i]).toDouble()
++                samples++
++            }
++            if (history.size > 500) history.keys.removeAll { it < bucket - 420 }
++        }
++
++        @Synchronized fun snapshot() = history.toMap()
++        @Synchronized fun clear() {
++            history.clear()
++            samples = 0
++            power = 0.0
++            bucket = -1L
++        }
++    }
++
++    private val reference = Energy()
++    private val dub = Energy()
++    val primary: PlaybackPcmListener get() = reference
++    val secondary: PlaybackPcmListener get() = dub
++    private var previous: Int? = null
++    private var lastCheck = 0L
++    private var lastDiagnostic = ""
++    private fun report(value: String) {
++        if (lastDiagnostic == value) return
++        lastDiagnostic = value
++        android.util.Log.i("ManualDub", value)
++    }
++
++    fun reset(enabled: Boolean) {
++        reference.enabled = enabled
++        dub.enabled = enabled
++        reference.clear()
++        dub.clear()
++        previous = null
++        lastCheck = 0L
++        lastDiagnostic = ""
++    }
++
++    /** A positive result means the matching event is later in the dub file. */
++    fun estimate(now: Long, videoMs: Long, audioMs: Long): Int? {
++        if (!reference.enabled || now - lastCheck < 3500) return null
++        lastCheck = now
++        val a = reference.snapshot()
++        val b = dub.snapshot()
++        val cursor = videoMs / 40
++        val baseline = audioMs / 40 - cursor
++        if (a.size < 135 || b.size < 135) {
++            report("Alignment: waiting for samples ref=${a.size} dub=${b.size}")
++            return null
++        }
++        val limit = 150
++        val scores = DoubleArray(2 * limit + 1)
++        var maxOverlap = 0
++        for (shift in -limit..limit) {
++            var dot = 0.0
++            var aa = 0.0
++            var bb = 0.0
++            var count = 0
++            for (i in 1..250) {
++                val x = cursor - i
++                val y = x + baseline + shift
++                val first = a[x] ?: continue
++                val second = b[y] ?: continue
++                val u = (first - (a[x - 3] ?: continue)).coerceIn(-2.0, 2.0)
++                val v = (second - (b[y - 3] ?: continue)).coerceIn(-2.0, 2.0)
++                dot += u * v
++                aa += u * u
++                bb += v * v
++                count++
++            }
++            maxOverlap = maxOf(maxOverlap, count)
++            if (count >= 135 && aa > 6 && bb > 6) scores[shift + limit] = dot / sqrt(aa * bb)
++        }
++        val best = scores.indices.maxByOrNull { scores[it] } ?: return null
++        val alternative = scores.indices.filter { abs(it - best) > 2 }.maxOf { scores[it] }
++        val shift = (best - limit) * 40
++        if (maxOverlap < 135) {
++            report("Alignment: insufficient overlap=$maxOverlap ref=${a.size} dub=${b.size}")
++            previous = null
++            return null
++        }
++        report("Alignment: candidate=$shift ms score=${(scores[best] * 100).toInt()} margin=${((scores[best] - alternative) * 100).toInt()} overlap=$maxOverlap")
++        if (scores[best] < 0.44 || scores[best] - alternative < 0.12) {
++            previous = null
++            return null
++        }
++        val prior = previous
++        previous = shift
++        return if (prior != null && abs(prior - shift) <= 80 && abs(shift) >= 120) shift else null
++    }
++}
++
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
+new file mode 100644
+index 0000000..1da49f2
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
+@@ -0,0 +1,670 @@
++package com.nuvio.tv.ui.screens.player
++
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.media3.common.C
++import androidx.media3.common.MimeTypes
++import androidx.media3.common.PlaybackException
++import androidx.media3.common.Player
++import androidx.media3.common.Tracks
++import androidx.media3.common.TrackSelectionOverride
++import androidx.media3.exoplayer.ExoPlayer
++import com.nuvio.tv.core.network.NetworkResult
++import com.nuvio.tv.core.streams.supportsStreamResource
++import com.nuvio.tv.domain.model.Addon
++import com.nuvio.tv.domain.model.LocalScraperResult
++import com.nuvio.tv.domain.model.ScraperInfo
++import com.nuvio.tv.domain.model.enabledAddons
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withPermit
++import kotlin.math.abs
++import kotlin.math.roundToLong
++
++internal enum class DubFrameRate(val label: String, val ratio: Double) {
++    NORMAL("1:1", 1.0),
++    FILM_TO_NTSC("24 → 23,976", 1001.0 / 1000.0),
++    NTSC_TO_FILM("23,976 → 24", 1000.0 / 1001.0),
++    PAL_TO_FILM("25 → 24", 24.0 / 25.0),
++    FILM_TO_PAL("24 → 25", 25.0 / 24.0),
++    PAL_TO_NTSC("25 → 23,976", 24000.0 / 25025.0),
++    NTSC_TO_PAL("23,976 → 25", 25025.0 / 24000.0)
++}
++
++internal class ManualDub(private val controller: PlayerRuntimeController) {
++    internal val alignment = DubAlignment()
++    private var anchor by mutableStateOf<Pair<Long, Long>?>(null)
++    private var fittedRatio by mutableStateOf<Double?>(null)
++    private var fittedOffset = 0.0
++    private val ratio get() = fittedRatio ?: frameRate.ratio
++    val calibrationLabel: String get() = when {
++        anchor != null -> "2. noktayı kaydet"
++        fittedRatio != null -> "Yeni eşleştirme"
++        else -> "1. noktayı kaydet"
++    }
++    val calibrationInfo: String get() = when {
++        anchor != null -> "En az 1 dk sonra gecikmeyi düzeltip tekrar kaydet"
++        fittedRatio != null -> "Hız: ${"%.5f".format(java.util.Locale.US, ratio)}×"
++        controller.isUsingMpvEngine() && referenceFailed -> "Otomatik eşleşme yok · İki nokta seç"
++        controller.isUsingMpvEngine() -> "Otomatik eşleşme · MPV"
++        else -> "Otomatik eşleşme · İstersen iki nokta seç"
++    }
++
++    fun calibrate() {
++        if (active == null) return
++        alignment.reset(false)
++        val video = controller.currentPlaybackPositionMs() ?: return
++        val audio = targetPosition()
++        val first = anchor
++        if (first == null) {
++            anchor = video to audio
++            return
++        }
++        if (abs(video - first.first) < 60000) return
++        val rate = (audio - first.second).toDouble() / (video - first.first)
++        if (rate !in 0.90..1.10) return
++        fittedRatio = rate
++        fittedOffset = first.second - first.first * rate
++        delayMs = 0
++        anchor = null
++        onVideoSeek()
++    }
++
++    fun resetCalibration() {
++        anchor = null
++        fittedRatio = null
++        fittedOffset = 0.0
++        delayMs = 0
++        frameRate = DubFrameRate.NORMAL
++        referenceFailed = false
++        alignment.reset(active != null)
++        onVideoSeek()
++    }
++    private data class AudioOption(val group: Tracks.Group, val index: Int, val title: String)
++    private var options by mutableStateOf(emptyList<AudioOption>())
++    private var choice by mutableStateOf<Int?>(null)
++    private var waitingForLanguage by mutableStateOf(false)
++    val languageFocusIndex: Int? get() = when {
++        choice != null && attempted in results -> languageBase - (choice ?: 0)
++        waitingForLanguage && options.isNotEmpty() && attempted in results -> languageBase
++        else -> null
++    }
++    private val languageBase = -1000000
++
++    private fun audioOptions(tracks: Tracks): List<AudioOption> = buildList {
++        for (group in tracks.groups) {
++            if (group.type != C.TRACK_TYPE_AUDIO) continue
++            for (index in 0 until group.length) {
++                if (!group.isTrackSupported(index)) continue
++                val format = group.getTrackFormat(index)
++                val language = when (format.language?.lowercase()?.substringBefore('-')) {
++                    "tr", "tur" -> "Türkçe"
++                    "en", "eng" -> "İngilizce"
++                    null, "und" -> format.label ?: "Ses ${size + 1} · Dil bilinmiyor"
++                    else -> format.language.orEmpty()
++                }
++                add(AudioOption(group, index, language))
++            }
++        }
++    }
++
++    private sealed interface Source {
++        val name: String
++        data class Repository(override val name: String, val providers: List<ScraperInfo>) : Source
++        data class Extension(val addon: Addon) : Source {
++            override val name get() = addon.displayName
++        }
++    }
++    private var sources by mutableStateOf(emptyList<Source>())
++    private var expanded by mutableStateOf<Source?>(null)
++    private val sourceBase = -2000000
++
++    init {
++        val manager = controller.pluginManager
++        controller.scope.launch {
++            combine(
++                manager.repositories, manager.enabledScrapers, manager.pluginsEnabled,
++                controller.addonRepository.getInstalledAddons(),
++                controller.uiState.map { it.currentVideoId }.distinctUntilChanged()
++            ) { repositories, scrapers, enabled, addons, videoId ->
++                val type = controller.contentType ?: "movie"
++                val id = videoId ?: controller.contentId.orEmpty()
++                buildList<Source> {
++                    if (enabled) {
++                        val byRepo = scrapers.filter { it.supportsType(type) }.groupBy { it.repositoryId }
++                        repositories.filter { it.enabled }.forEach { repo ->
++                            val providers = byRepo[repo.id].orEmpty()
++                            if (providers.isNotEmpty()) add(Source.Repository(repo.name, providers))
++                        }
++                    }
++                    addons.enabledAddons().filter { it.supportsStreamResource(type, id) }
++                        .forEach { add(Source.Extension(it)) }
++                }
++            }.collect { available ->
++                if (available != sources) {
++                    sources = available
++                    if (expanded !in available) {
++                        search?.cancel()
++                        expanded = null
++                        results = emptyList()
++                    }
++                }
++            }
++        }
++    }
++    private var status by mutableStateOf("")
++    private var results by mutableStateOf(emptyList<LocalScraperResult>())
++    private var search: Job? = null
++    private var sync: Job? = null
++    private var auxiliary: ExoPlayer? = null
++    private var referencePlayer: ExoPlayer? = null
++    private var referenceFailed by mutableStateOf(false)
++    private var referenceStart = 0L
++    private var nextReference = 0L
++    private var original: ExoPlayer? = null
++    private var originalMpv: NuvioMpvSurfaceView? = null
++    private var originalMpvMute = false
++    private var originalVolume = 1f
++    private var resumeAfterLoad = false
++    private var active by mutableStateOf<LocalScraperResult?>(null)
++    private var attempted by mutableStateOf<LocalScraperResult?>(null)
++    private var feedback by mutableStateOf<String?>(null)
++    private var preparation: Job? = null
++    private var delayMs by mutableStateOf(0)
++    private var frameRate by mutableStateOf(DubFrameRate.NORMAL)
++    val externalFrameRate: DubFrameRate? get() = if (active != null) frameRate else null
++    private var pendingSeekAt: Long? = null
++    private var lastSeekTarget: Long? = null
++    private var lastSeekTime = 0L
++
++    fun changeFrameRate(value: DubFrameRate) {
++        if (active == null || frameRate == value) return
++        frameRate = value
++        fittedRatio = null
++        fittedOffset = 0.0
++        anchor = null
++        alignment.reset(false)
++        onVideoSeek()
++    }
++
++    fun onVideoSeek() {
++        val player = auxiliary ?: return
++        if (waitingForLanguage) return
++        alignment.reset(active != null && anchor == null &&
++            fittedRatio == null && frameRate == DubFrameRate.NORMAL && delayMs == 0)
++        releaseReference()
++        nextReference = 0L
++        player.pause()
++        pendingSeekAt = android.os.SystemClock.elapsedRealtime()
++        lastSeekTarget = null
++    }
++
++    private fun targetPosition(): Long =
++        ((controller.currentPlaybackPositionMs() ?: 0L) * ratio + fittedOffset).roundToLong() - delayMs
++
++    val externalDelay: Int? get() = if (active != null) delayMs else null
++
++    fun rows(): List<TrackInfo> {
++        if (controller.isUsingMpvEngine()) {
++            if (controller.mpvView == null) return emptyList()
++        } else if (controller.exoPlayer == null) return emptyList()
++        return buildList {
++            sources.forEachIndexed { index, source ->
++                val detail = if (source == expanded) status else "Harici ses kaynakları"
++                add(TrackInfo(sourceBase - index, source.name, null, codec = detail))
++            }
++            active?.let { add(TrackInfo(-3, "Ana sese dön", null, codec = it.provider)) }
++            if (active != null && active !in results) {
++                add(TrackInfo(-4, active?.provider.orEmpty(), null, codec = "Etkin"))
++            }
++            results.forEachIndexed { number, source ->
++                val label = listOfNotNull(source.provider, source.name, source.title)
++                    .distinct().joinToString(" · ")
++                val message = feedback.takeIf { source == attempted }
++                add(TrackInfo(-100 - number, "${number + 1}. $label", null,
++                    codec = listOfNotNull(message, source.language, source.quality).joinToString(" · ")))
++                if (source == attempted && options.size > 1) {
++                    options.forEachIndexed { index, option ->
++                        val format = option.group.getTrackFormat(option.index)
++                        add(TrackInfo(languageBase - index, "↳ ${option.title}", null,
++                            codec = format.label, channelCount = format.channelCount.takeIf { it > 0 }))
++                    }
++                }
++            }
++        }
++    }
++
++    fun selectedIndex(default: Int): Int {
++        val current = active ?: return default
++        val index = results.indexOf(current)
++        if (index >= 0 && options.size > 1) choice?.let { return languageBase - it }
++        return if (index >= 0) -100 - index else -4
++    }
++
++    fun select(index: Int) {
++        android.util.Log.i("ManualDub", "Menu selection: $index")
++        when (index) {
++            in Int.MIN_VALUE..sourceBase -> sources.getOrNull(sourceBase - index)?.let { expand(it) }
++            -3 -> stop()
++            -4 -> Unit
++            in Int.MIN_VALUE..languageBase -> selectLanguage(languageBase - index)
++            else -> results.getOrNull(-100 - index)?.let { play(it) }
++        }
++    }
++
++    private fun selectLanguage(index: Int) {
++        val option = options.getOrNull(index) ?: return
++        val player = auxiliary ?: return
++        if (choice == index && active != null) return
++        choice = index
++        android.util.Log.i("ManualDub", "Requested audio: ${option.title} · $index")
++        waitingForLanguage = false
++        feedback = "Ses yükleniyor…"
++        if (active == null) pauseForLoad()
++        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
++            .setOverrideForType(TrackSelectionOverride(option.group.mediaTrackGroup, option.index))
++            .build()
++        onVideoSeek()
++    }
++
++    private fun expand(source: Source) {
++        search?.cancel()
++        results = emptyList()
++        if (expanded == source) {
++            expanded = null
++            return
++        }
++        expanded = source
++        status = "Aranıyor…"
++        search = controller.scope.launch {
++            try {
++                val type = controller.contentType ?: "movie"
++                val id = controller.currentVideoId ?: controller.contentId ?: return@launch
++                if (source is Source.Extension) {
++                    val response = controller.streamRepository.getStreamsFromAddon(source.addon, type, id)
++                    if (response is NetworkResult.Success) {
++                        results = response.data.mapNotNull { stream ->
++                            val url = stream.getStreamUrl()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
++                                ?: return@mapNotNull null
++                            LocalScraperResult(
++                                title = stream.title ?: stream.description.orEmpty(),
++                                name = stream.name,
++                                url = url,
++                                provider = source.name,
++                                quality = stream.quality,
++                                headers = stream.behaviorHints?.proxyHeaders?.request,
++                                clearKeys = stream.behaviorHints?.clearKeys
++                            )
++                        }
++                    } else status = "Kaynaklar alınamadı"
++                    return@launch
++                }
++                val manager = controller.pluginManager
++                val tmdb = controller.tmdbService.ensureTmdbId(id, type) ?: id
++                val providers = (source as Source.Repository).providers
++                val slots = Semaphore(4)
++                providers.forEach { scraper ->
++                    launch {
++                        val streams = slots.withPermit {
++                            try {
++                                manager.executeScraper(scraper, tmdb, type,
++                                    controller.currentSeason, controller.currentEpisode)
++                            } catch (e: CancellationException) {
++                                throw e
++                            } catch (_: Exception) {
++                                emptyList()
++                            }
++                        }
++                        results = results + streams.filter {
++                            it.url.startsWith("https://") || it.url.startsWith("http://")
++                        }.map { it.copy(provider = scraper.name) }
++                        status = "${results.size} seçenek · Aranıyor…"
++                    }
++                }
++            } catch (e: CancellationException) {
++                throw e
++            } catch (_: Exception) {
++                status = "Kaynaklar alınamadı"
++            }
++        }.also { job ->
++            job.invokeOnCompletion { error ->
++                if (error == null && status.contains("Aranıyor")) {
++                    status = if (results.isEmpty()) "Kaynak bulunamadı" else "${results.size} seçenek"
++                }
++            }
++        }
++    }
++
++    fun setDelay(value: Int): Boolean {
++        if (active == null) return false
++        delayMs = value
++        onVideoSeek()
++        return true
++    }
++
++    private fun audioPlayer(listener: com.nuvio.tv.ui.screens.player.audiosync.PlaybackPcmListener): ExoPlayer {
++        val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(controller.context) {
++            override fun buildAudioSink(
++                context: android.content.Context,
++                enableFloatOutput: Boolean,
++                enableAudioTrackPlaybackParams: Boolean
++            ): androidx.media3.exoplayer.audio.AudioSink {
++                val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).build()
++                return com.nuvio.tv.ui.screens.player.audiosync.PlaybackAudioTap(sink, listener, true)
++            }
++        }
++        return ExoPlayer.Builder(controller.context, renderers).build().apply {
++            trackSelectionParameters = trackSelectionParameters.buildUpon()
++                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
++                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
++            volume = 0f
++        }
++    }
++
++    private fun releaseReference() {
++        val player = referencePlayer
++        referencePlayer = null
++        player?.release()
++    }
++
++    private fun updateMpvReference(now: Long, playing: Boolean, position: Long, speed: Float) {
++        if (referenceFailed || anchor != null || fittedRatio != null ||
++            frameRate != DubFrameRate.NORMAL || delayMs != 0) {
++            releaseReference()
++            return
++        }
++        if (!playing) {
++            referencePlayer?.pause()
++            return
++        }
++        val current = referencePlayer
++        if (current != null) {
++            if (now - referenceStart > 30000 || current.playbackState == Player.STATE_ENDED) {
++                releaseReference()
++                nextReference = now + 15000
++            } else {
++                if (current.playbackParameters.speed != speed) current.setPlaybackSpeed(speed)
++                if (!current.playWhenReady) current.play()
++            }
++            return
++        }
++        if (now < nextReference) return
++        val url = controller.currentStreamUrl
++        if (!url.startsWith("https://") && !url.startsWith("http://")) {
++            referenceFailed = true
++            return
++        }
++        val player = audioPlayer(alignment.primary)
++        referencePlayer = player
++        referenceStart = now
++        player.addListener(object : Player.Listener {
++            override fun onPlayerError(error: PlaybackException) {
++                if (referencePlayer !== player) return
++                android.util.Log.w("ManualDub", "MPV reference unavailable: ${error.errorCodeName}")
++                referenceFailed = true
++                releaseReference()
++            }
++        })
++        try {
++            val media = PlayerMediaSourceFactory(controller.context.applicationContext).createMediaSource(
++                context = controller.context,
++                url = url,
++                headers = controller.currentHeaders,
++                mimeTypeOverride = controller.currentStreamMimeType,
++                responseHeaders = controller.currentStreamResponseHeaders,
++                clearKeys = controller.currentClearKeys
++            )
++            player.setMediaSource(media, position.coerceAtLeast(0L))
++            player.setPlaybackSpeed(speed)
++            player.prepare()
++            player.play()
++            android.util.Log.i("ManualDub", "MPV reference started")
++        } catch (error: Exception) {
++            android.util.Log.w("ManualDub", "MPV reference unavailable: ${error.javaClass.simpleName}")
++            referenceFailed = true
++            releaseReference()
++        }
++    }
++
++    private fun play(source: LocalScraperResult) {
++        val mpv = if (controller.isUsingMpvEngine()) controller.mpvView ?: return else null
++        val main = if (mpv == null) controller.exoPlayer ?: return else null
++        stop()
++        attempted = source
++        feedback = "Ses yükleniyor…"
++        val player = audioPlayer(alignment.secondary)
++        auxiliary = player
++        original = main
++        originalMpv = mpv
++        originalMpvMute = mpv?.isAudioMuted() == true
++        originalVolume = main?.volume ?: 1f
++        pauseForLoad()
++        delayMs = 0
++        frameRate = DubFrameRate.NORMAL
++        val mediaFactory = PlayerMediaSourceFactory(controller.context.applicationContext)
++        val headers = source.headers.orEmpty()
++        fun prepare(mime: String?) {
++            val media = mediaFactory.createMediaSource(
++                context = controller.context,
++                url = source.url,
++                headers = headers,
++                mimeTypeOverride = mime,
++                clearKeys = source.clearKeys
++            )
++            val start = targetPosition().coerceAtLeast(0L)
++            lastSeekTarget = start
++            lastSeekTime = android.os.SystemClock.elapsedRealtime()
++            player.setMediaSource(media, start)
++            player.prepare()
++        }
++        var retried = false
++        player.addListener(object : Player.Listener {
++            override fun onTracksChanged(tracks: Tracks) {
++                if (auxiliary !== player) return
++                val available = audioOptions(tracks)
++                if (available.isEmpty()) return
++                options = available
++                android.util.Log.i("ManualDub", "Audio tracks: ${available.map { it.title }}")
++                if (available.size > 1 && choice == null) {
++                    waitingForLanguage = true
++                    feedback = "Ses dilini seçin"
++                    player.pause()
++                    resumeMain()
++                }
++            }
++
++            override fun onPlayerError(error: PlaybackException) {
++                if (auxiliary !== player) return
++                android.util.Log.w("ManualDub", "Playback failed: ${error.errorCodeName}")
++                if (!retried && error.errorCode in listOf(
++                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
++                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
++                    )) {
++                    retried = true
++                    feedback = "Yayın biçimi kontrol ediliyor…"
++                    preparation = controller.scope.launch {
++                        val mime = PlayerMediaSourceFactory.probeNetworkMimeType(source.url, headers)
++                            ?: MimeTypes.APPLICATION_M3U8
++                        if (auxiliary === player) prepare(mime)
++                    }
++                } else {
++                    fail("Ses açılamadı · ${error.errorCode}")
++                }
++            }
++        })
++        prepare(null)
++        sync = controller.scope.launch {
++            var startedAt = android.os.SystemClock.elapsedRealtime()
++            while (auxiliary === player) {
++                val now = android.os.SystemClock.elapsedRealtime()
++                if (waitingForLanguage) {
++                    startedAt = now
++                    kotlinx.coroutines.delay(100)
++                    continue
++                }
++                if (active == null && now - startedAt > 25000) {
++                    fail("Ses yükleme süresi doldu")
++                    break
++                }
++                if (mpv != null && (!controller.isUsingMpvEngine() || controller.mpvView !== mpv) ||
++                    main != null && (controller.isUsingMpvEngine() || controller.exoPlayer !== main)) {
++                    stop()
++                    break
++                }
++                val target = targetPosition()
++                val playing = controller.isPlaybackCurrentlyPlaying() && mpv?.isPausedForCacheNow() != true
++                val seekAt = pendingSeekAt
++                if (seekAt != null) {
++                    if (now - seekAt < 300 || mpv?.isSeekingNow() == true) {
++                        kotlinx.coroutines.delay(80)
++                        continue
++                    }
++                    pendingSeekAt = null
++                    lastSeekTarget = target.coerceAtLeast(0L)
++                    lastSeekTime = now
++                    player.seekTo(lastSeekTarget!!)
++                    kotlinx.coroutines.delay(80)
++                    continue
++                }
++                if (player.playbackState == Player.STATE_ENDED ||
++                    (player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO))) {
++                    fail("Ses parçası bulunamadı veya yayın sona erdi")
++                    break
++                }
++                if (player.playbackState == Player.STATE_READY) {
++                    val requested = choice?.let { options.getOrNull(it) }
++                    if (requested != null && player.currentTracks.groups.none {
++                            it.mediaTrackGroup == requested.group.mediaTrackGroup &&
++                                requested.index < it.length && it.isTrackSelected(requested.index)
++                        }) {
++                        feedback = "Dil seçimi bekleniyor · ${requested.title}"
++                        kotlinx.coroutines.delay(100)
++                        continue
++                    }
++                    val drift = player.currentPosition - target.coerceAtLeast(0L)
++                    val threshold = if (active == null) 350 else 1800
++                    if (abs(drift) > threshold) {
++                        val position = target.coerceAtLeast(0L)
++                        if (lastSeekTarget == null || abs(position - lastSeekTarget!!) > 1500) {
++                            player.pause()
++                            lastSeekTarget = position
++                            lastSeekTime = now
++                            player.seekTo(position)
++                        } else if (now - lastSeekTime > 6000) {
++                            fail("Ses bu konuma sarılamadı")
++                            break
++                        }
++                        kotlinx.coroutines.delay(100)
++                        continue
++                    } else {
++                        lastSeekTarget = null
++                        if (active == null) {
++                            if (mpv != null && !mpv.setExternalAudioMute(true)) {
++                                fail("Ana ses kapatılamadı")
++                                break
++                            }
++                            main?.volume = 0f
++                            active = source
++                            alignment.reset(true)
++                            feedback = "Etkin · ${requested?.title ?: options.firstOrNull()?.title.orEmpty()}"
++                            android.util.Log.i("ManualDub", "Activated audio: ${requested?.title ?: options.firstOrNull()?.title}")
++                            player.volume = originalVolume
++                            resumeMain()
++                        }
++                        val speed = main?.playbackParameters
++                            ?: androidx.media3.common.PlaybackParameters(controller.uiState.value.playbackSpeed)
++                        val videoPosition = controller.currentPlaybackPositionMs() ?: 0L
++                        if (mpv != null) updateMpvReference(now, playing, videoPosition, speed.speed)
++                        if (playing && (main != null || referencePlayer?.isPlaying == true)) {
++                            val shift = alignment.estimate(now, videoPosition, player.currentPosition)
++                            if (shift != null) {
++                                fittedOffset += shift
++                                android.util.Log.i("ManualDub", "Automatic alignment: $shift ms")
++                                onVideoSeek()
++                                continue
++                            }
++                        }
++                        val rate = speed.speed * ratio.toFloat()
++                        val corrected = speed.withSpeed(if (playing && abs(drift) in 180L..1800L) {
++                            rate * if (drift > 0) 0.96f else 1.04f
++                        } else rate)
++                        if (player.playbackParameters != corrected) player.playbackParameters = corrected
++                        player.playWhenReady = playing && target >= 0
++                    }
++                }
++                if (!playing && player.playWhenReady) player.pause()
++                kotlinx.coroutines.delay(100)
++            }
++        }
++    }
++
++    private fun fail(message: String) {
++        android.util.Log.w("ManualDub", "Audio failed: $message")
++        val source = attempted
++        stop()
++        attempted = source
++        feedback = message
++    }
++
++    private fun resumeMain() {
++        if (!resumeAfterLoad) return
++        resumeAfterLoad = false
++        if (controller.isInBackground) return
++        originalMpv?.setPaused(false)
++        original?.play()
++    }
++
++    private fun pauseForLoad() {
++        resumeAfterLoad = controller.hasActivePlayIntent()
++        if (resumeAfterLoad) {
++            originalMpv?.setPaused(true)
++            original?.pause()
++        }
++    }
++
++    fun stop() {
++        if (auxiliary != null) android.util.Log.i("ManualDub", "Stopping external audio")
++        releaseReference()
++        referenceFailed = false
++        nextReference = 0L
++        alignment.reset(false)
++        anchor = null
++        fittedRatio = null
++        fittedOffset = 0.0
++        pendingSeekAt = null
++        lastSeekTarget = null
++        options = emptyList()
++        choice = null
++        waitingForLanguage = false
++        preparation?.cancel()
++        preparation = null
++        attempted = null
++        feedback = null
++        sync?.cancel()
++        sync = null
++        val player = auxiliary
++        auxiliary = null
++        player?.release()
++        original?.volume = originalVolume
++        originalMpv?.setExternalAudioMute(originalMpvMute)
++        resumeMain()
++        original = null
++        originalMpv = null
++        active = null
++    }
++
++    fun release() {
++        resumeAfterLoad = false
++        search?.cancel()
++        expanded = null
++        results = emptyList()
++        stop()
++    }
++}
++
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
+index 81f7ef5..40cf482 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
+@@ -234,6 +234,9 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         return mpv.getPropertyBoolean("paused-for-cache") == true
+     }
+ 
++    internal fun isSeekingNow(): Boolean =
++        initialized && mpv.getPropertyBoolean("seeking") == true
++
+     fun demuxerCacheDurationSec(): Double {
+         if (!initialized) return 0.0
+         return mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0
+@@ -344,6 +347,17 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         mpv.setPropertyDouble("speed", speed.toDouble())
+     }
+ 
++    internal fun setExternalAudioMute(muted: Boolean): Boolean {
++        if (!initialized) return false
++        return runCatching {
++            mpv.setPropertyBoolean("mute", muted)
++            true
++        }.getOrDefault(false)
++    }
++
++    internal fun isAudioMuted(): Boolean =
++        initialized && mpv.getPropertyBoolean("mute") == true
++
+     fun applyAudioAmplificationDb(db: Int) {
+         if (!initialized) return
+         val clampedDb = db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
+index 682c6b7..48c5e91 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
+@@ -360,6 +360,7 @@ class PlayerRuntimeController(
+         )
+     )
+     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
++    internal val manualDub = ManualDub(this)
+ 
+     init {
+         scope.launch {
+@@ -935,6 +936,7 @@ class PlayerRuntimeController(
+     }
+ 
+     fun onCleared() {
++        manualDub.release()
+         playerSession.close()
+         stopServerPlayback()
+         cancelStreamFallback()
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
+index 447f878..fdc314f 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
+@@ -945,6 +945,7 @@ internal fun PlayerRuntimeController.initializePlayer(
+             // ── Renderers Factory (Combining Libass offsets + Audio Gain + Video Fallback) ──
+             val renderersFactory = SubtitleOffsetRenderersFactory(
+                 context = context,
++                dubAlignment = manualDub.alignment,
+                 subtitleDelayUsProvider = { subtitleDelayUs.get() + streamSubtitleDelayUs.get() },
+                 audioDelayUsProvider = audioDelayUs::get,
+                 shouldNormalizeCuePositionProvider = { true },
+@@ -2147,7 +2148,9 @@ internal fun resolvePreferredAudioLanguages(
+             AudioLanguageOption.DEFAULT,
+             AudioLanguageOption.DEVICE,
+             SUBTITLE_LANGUAGE_FORCED -> null
+-            AudioLanguageOption.ORIGINAL -> contentOriginalLanguage?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
++            "tr", "tur", "turkish" -> null
++            AudioLanguageOption.ORIGINAL -> contentOriginalLanguage?.trim()?.lowercase()
++                ?.takeIf { it.isNotBlank() && it !in setOf("tr", "tur", "turkish") }
+             else -> normalized
+         }
+     }
+@@ -2317,6 +2320,7 @@ private const val SEEK_SOURCE_SETTLE_MS = 800L
+ 
+ private class SubtitleOffsetRenderersFactory(
+     context: Context,
++    private val dubAlignment: DubAlignment,
+     private val subtitleDelayUsProvider: () -> Long,
+     private val audioDelayUsProvider: () -> Long,
+     private val shouldNormalizeCuePositionProvider: () -> Boolean,
+@@ -2420,7 +2424,9 @@ private class SubtitleOffsetRenderersFactory(
+         // Audio sync hook: tap the base sink so the returned sink stays a PlaybackSpeedAwareAudioSink
+         // and buildAudioRenderers keeps installing PlaybackSpeedAwareAudioRenderer.
+         val playbackSpeedAwareAudioSink = PlaybackSpeedAwareAudioSink(
+-            sink = AudioSyncTaps.wrapAudioSink(baseAudioSink),
++            sink = com.nuvio.tv.ui.screens.player.audiosync.PlaybackAudioTap(
++                AudioSyncTaps.wrapAudioSink(baseAudioSink), dubAlignment.primary, true
++            ),
+             initialForcePcm = initialForcePcm,
+             forcePcmForBluetooth = bluetoothForcePcm
+         )
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerLifecycle.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerLifecycle.kt
+index f9bcd75..931b8af 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerLifecycle.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerLifecycle.kt
+@@ -15,6 +15,7 @@ internal fun PlayerRuntimeController.releasePlayer(
+     keepTorrentStream: Boolean = false
+ ) {
+     if (flushPlaybackState) cancelStreamFallback()
++    manualDub.release()
+     logScrobbleDiagnostic("release_player", "flushPlaybackState=$flushPlaybackState")
+ 
+     // Preserve current subtitle selection across any rebuild. When the user explicitly
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
+index 9927c5c..94b80cc 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
+@@ -231,6 +231,7 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
+ }
+ 
+ internal fun PlayerRuntimeController.releaseMpvPlayer() {
++    manualDub.release()
+     unregisterMpvEventRelay()
+     runCatching { mpvView?.releasePlayer() }
+ }
+@@ -665,6 +666,7 @@ internal fun PlayerRuntimeController.seekPlaybackTo(
+     seekParameters: SeekParameters = SeekParameters.CLOSEST_SYNC,
+     exact: Boolean = false
+ ) {
++    manualDub.onVideoSeek()
+     if (isUsingMpvEngine()) {
+         mpvView?.let { view ->
+             if (exact) view.seekToMsExact(positionMs) else view.seekToMs(positionMs)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt
+index 96f2802..04d1bc7 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt
+@@ -1020,7 +1020,7 @@ internal fun PlayerRuntimeController.applyPersistedTrackPreference(
+     var updatedSubtitleIndex: Int? = null
+     var updatedAddonSubtitle: com.nuvio.tv.domain.model.Subtitle? = null
+ 
+-    pending.audio?.let { audioSelection ->
++    pending.audio?.takeIf { usingSwitchPending }?.let { audioSelection ->
+         if (audioTracks.isEmpty()) {
+             logSwitchTrace(
+                 stage = "restore-audio",
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
+index 6516968..d89fc09 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
+@@ -2036,11 +2036,19 @@ fun PlayerScreen(
+         }
+ 
+         // Audio track dialog
++        val dub = viewModel.controller.manualDub
+         AudioSelectionOverlay(
+             visible = uiState.showAudioOverlay,
+-            tracks = uiState.serverAudioTracks.ifEmpty { uiState.audioTracks },
+-            selectedIndex = uiState.serverAudioTracks.firstOrNull { it.isSelected }?.index ?: uiState.selectedAudioTrackIndex,
+-            audioDelayMs = uiState.audioDelayMs,
++            dubFrameRate = dub.externalFrameRate,
++            dubCalibration = dub.takeIf { it.externalFrameRate != null },
++            languageFocusIndex = dub.languageFocusIndex,
++            onDubFrameRateChange = dub::changeFrameRate,
++            tracks = uiState.serverAudioTracks.ifEmpty { uiState.audioTracks } +
++                if (uiState.showAudioOverlay) dub.rows() else emptyList(),
++            selectedIndex = dub.selectedIndex(
++                uiState.serverAudioTracks.firstOrNull { it.isSelected }?.index ?: uiState.selectedAudioTrackIndex
++            ),
++            audioDelayMs = dub.externalDelay ?: uiState.audioDelayMs,
+             audioAmplificationDb = uiState.audioAmplificationDb,
+             isAmplificationAvailable = uiState.isAudioAmplificationAvailable,
+             persistAmplification = uiState.persistAudioAmplification,
+@@ -2048,8 +2056,16 @@ fun PlayerScreen(
+             isCenterMixAvailable = uiState.isCenterMixAvailable,
+             nightMode = uiState.nightMode,
+             isNightModeAvailable = uiState.isNightModeAvailable,
+-            onTrackSelected = { viewModel.onEvent(PlayerEvent.OnSelectAudioTrack(it)) },
+-            onAudioDelayChange = { viewModel.onEvent(PlayerEvent.OnSetAudioDelayMs(it)) },
++            onTrackSelected = {
++                if (it < 0) dub.select(it) else {
++                    android.util.Log.i("ManualDub", "Native track selected: $it")
++                    dub.stop()
++                    viewModel.onEvent(PlayerEvent.OnSelectAudioTrack(it))
++                }
++            },
++            onAudioDelayChange = {
++                if (!dub.setDelay(it)) viewModel.onEvent(PlayerEvent.OnSetAudioDelayMs(it))
++            },
+             onAmplificationChange = { viewModel.onEvent(PlayerEvent.OnSetAudioAmplificationDb(it)) },
+             onPersistAmplificationChange = {
+                 viewModel.onEvent(PlayerEvent.OnSetPersistAudioAmplification(it))
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
+index a27ec01..ba626ff 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
+@@ -28,6 +28,7 @@ internal interface PlaybackPcmListener {
+ internal class PlaybackAudioTap(
+     sink: AudioSink,
+     private val listener: PlaybackPcmListener,
++    private val preferAmbience: Boolean = false,
+ ) : ForwardingAudioSink(sink) {
+     private var pcmFormat: Format? = null
+     private var outputStreamOffsetUs = 0L
+@@ -92,6 +93,18 @@ internal class PlaybackAudioTap(
+         val durationUs = frames * 1_000_000L / format.sampleRate
+         if (!listener.wantsPlaybackPcm(mediaTimeUs, durationUs)) return
+         if (mono.size < frames) mono = FloatArray(frames)
++        if (preferAmbience && channels >= 2) {
++            // Subtract the front channels to attenuate centred dialogue.
++            for (frame in 0 until frames) {
++                val offset = data.position() + frame * channels * bytesPerSample
++                val left = if (isFloat) data.getFloat(offset) else data.getShort(offset) / 32768f
++                val right = if (isFloat) data.getFloat(offset + bytesPerSample)
++                    else data.getShort(offset + bytesPerSample) / 32768f
++                mono[frame] = (left - right) * 0.5f
++            }
++            listener.onPlaybackPcm(mono, frames, format.sampleRate, mediaTimeUs)
++            return
++        }
+         PcmDownmix.toMono(
+             buffer = data,
+             startByte = data.position(),
