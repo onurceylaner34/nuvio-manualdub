@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..799f7d0 100644
+index 5987ec8..35b1f8c 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -14,8 +14,8 @@ index 5987ec8..799f7d0 100644
          targetSdk = 36
 -        versionCode = 1089
 -        versionName = "1.2.0-beta.10"
-+        versionCode = 1094
-+        versionName = "1.2.0-beta.10.5"
++        versionCode = 1095
++        versionName = "1.2.0-beta.10.6"
  
          buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
          buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
@@ -933,10 +933,10 @@ index 9f1801f..f331a79 100644
                      val nextDb = currentDb - 1
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
 new file mode 100644
-index 0000000..5d63b2c
+index 0000000..9e1435e
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,173 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import com.nuvio.tv.ui.screens.player.audiosync.PlaybackPcmListener
@@ -992,11 +992,13 @@ index 0000000..5d63b2c
 +            power = 0.0
 +            bucket = -1L
 +        }
++        @Synchronized fun hasSamples(): Boolean = history.isNotEmpty()
 +    }
 +
 +    private val reference = Energy()
 +    private val dub = Energy()
 +    val primary: PlaybackPcmListener get() = reference
++    val hasReference get() = reference.hasSamples()
 +    val secondary: PlaybackPcmListener get() = dub
 +    private var previous: Int? = null
 +    private var previousAt = 0L
@@ -1169,7 +1171,7 @@ index 0000000..5aa7318
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
 new file mode 100644
-index 0000000..47ddb04
+index 0000000..1b2615b
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
 @@ -0,0 +1,54 @@
@@ -1203,7 +1205,7 @@ index 0000000..47ddb04
 +            subtitle = "Harici sesi yeniden ölç · 60 saniye",
 +            enabled = dub.canRequestSync,
 +            onClick = dub::requestSync,
-+            modifier = Modifier.focusRequester(first)
++            modifier = if (dub.canRequestSync) Modifier.focusRequester(first) else Modifier
 +        )
 +        SettingsToggleRow(
 +            title = "Film ve bölüm başı senkronu",
@@ -1224,7 +1226,7 @@ index 0000000..47ddb04
 +            checked = options.continuous,
 +            onToggle = { dub.updateSyncOptions(options.copy(continuous = !options.continuous)) }
 +        )
-+        LaunchedEffect(Unit) { first.requestFocus() }
++        LaunchedEffect(dub.canRequestSync) { first.requestFocus() }
 +    }
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt
@@ -1283,10 +1285,10 @@ index 0000000..0689071
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
 new file mode 100644
-index 0000000..3ed598f
+index 0000000..bd545d9
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
-@@ -0,0 +1,764 @@
+@@ -0,0 +1,809 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import androidx.compose.runtime.getValue
@@ -1344,24 +1346,45 @@ index 0000000..3ed598f
 +        private set
 +    private var analyzing by mutableStateOf(false)
 +    private var lastCorrection by mutableStateOf<Int?>(null)
-+    private val canAnalyze get() = active != null && anchor == null && fittedRatio == null &&
-+        frameRate == DubFrameRate.NORMAL && delayMs == 0
-+    val canRequestSync get() = canAnalyze
++    private val canAnalyze get() = active != null && anchor == null
++    val canRequestSync get() = active != null
++    val syncActive get() = canAnalyze && !referenceFailed &&
++        (analyzing || syncOptions.opening || syncOptions.periodic || syncOptions.continuous)
++    private var requestedNow by mutableStateOf(false)
++    private var lastResult by mutableStateOf<String?>(null)
++    private var noticeJob: Job? = null
++    var syncNotice by mutableStateOf<String?>(null)
++        private set
++
++    private fun showSyncNotice(message: String) {
++        noticeJob?.cancel()
++        syncNotice = message
++        noticeJob = controller.scope.launch {
++            kotlinx.coroutines.delay(3500)
++            syncNotice = null
++        }
++    }
 +
 +    fun requestSync() {
-+        if (!canAnalyze) return
++        if (!canRequestSync) return
++        anchor = null
 +        referenceFailed = false
 +        setSyncWindow(false)
 +        schedule.requestNow()
++        requestedNow = true
++        lastResult = null
 +        setSyncWindow(true)
++        showSyncNotice("Senkron başlatıldı · Ses örnekleri bekleniyor")
 +        android.util.Log.i("ManualDub", "Sync requested")
 +    }
 +
 +    val syncInfo: String get() = when {
 +        active == null -> "Ses menüsünden harici bir dublaj seçin."
-+        !canAnalyze -> "Manuel ayar etkin. Otomatik takip için ses ayarlarını sıfırlayın."
++        !canAnalyze -> "İki noktalı ayar açık. Şimdi senkronla ile otomatik ölçüme dönün."
 +        referenceFailed -> "Ana ses okunamadı. Manuel senkron kullanabilirsiniz."
-+        analyzing -> alignment.status
++        analyzing && !controller.isPlaybackCurrentlyPlaying() -> "Ölçüm hazır · Oynatmayı sürdürün"
++        analyzing -> (if (requestedNow) "Şimdi senkronla · " else "Ölçülüyor · ") + alignment.status
++        lastResult != null -> lastResult.orEmpty()
 +        syncOptions.opening || syncOptions.periodic || syncOptions.continuous -> "Kontrol bekleniyor"
 +        else -> "Otomatik takip kapalı"
 +    } + (lastCorrection?.let { " · Son düzeltme: $it ms" } ?: "") +
@@ -1376,11 +1399,23 @@ index 0000000..3ed598f
 +
 +    private fun setSyncWindow(enabled: Boolean) {
 +        if (enabled == analyzing) return
++        if (!enabled && active != null) {
++            lastResult = when {
++                referenceFailed -> "Ana ses okunamadı"
++                verifiedReference -> alignment.status
++                else -> "Eşleşme bulunamadı · Başka bir sahnede tekrar deneyin"
++            }
++        }
 +        analyzing = enabled
++        if (enabled) lastResult = null
 +        referenceRetry = false
 +        verifiedReference = false
++        referenceStart = android.os.SystemClock.elapsedRealtime()
 +        alignment.reset(enabled)
-+        if (!enabled) releaseReference()
++        if (!enabled) {
++            releaseReference()
++            requestedNow = false
++        }
 +        nextReference = 0L
 +        android.util.Log.i("ManualDub", "Sync window: ${if (enabled) "started" else "ended"}")
 +    }
@@ -1730,7 +1765,7 @@ index 0000000..3ed598f
 +        player?.release()
 +    }
 +
-+    private fun updateMpvReference(now: Long, playing: Boolean, position: Long, speed: Float) {
++    private fun updateReference(now: Long, playing: Boolean, position: Long, speed: Float) {
 +        if (referenceFailed || !analyzing) {
 +            releaseReference()
 +            return
@@ -1786,7 +1821,7 @@ index 0000000..3ed598f
 +            player.setPlaybackSpeed(speed)
 +            player.prepare()
 +            player.play()
-+            android.util.Log.i("ManualDub", "MPV reference started")
++            android.util.Log.i("ManualDub", if (originalMpv != null) "MPV reference started" else "Exo reference started")
 +        } catch (error: Exception) {
 +            android.util.Log.w("ManualDub", "MPV reference unavailable: ${error.javaClass.simpleName}")
 +            referenceFailed = true
@@ -1944,13 +1979,21 @@ index 0000000..3ed598f
 +                        val videoPosition = controller.currentPlaybackPositionMs() ?: 0L
 +                        val window = schedule.tick(now, playing && player.isPlaying, syncOptions)
 +                        setSyncWindow(window && canAnalyze && !referenceFailed)
-+                        if (mpv != null && analyzing) updateMpvReference(now, playing, videoPosition, speed.speed)
-+                        if (analyzing && playing && (main != null || referencePlayer?.isPlaying == true)) {
-+                            var shift = alignment.estimate(now, videoPosition, target, autoRate)
++                        if (analyzing && main != null && !alignment.hasReference && !referenceRetry &&
++                            now - referenceStart >= 8_000L && playing) {
++                            referenceRetry = true
++                            alignment.reset(true)
++                            android.util.Log.i("ManualDub", "Exo PCM unavailable, using audio reference")
++                        }
++                        val useReference = mpv != null || referenceRetry
++                        if (analyzing && useReference) updateReference(now, playing, videoPosition, speed.speed)
++                        if (analyzing && playing && (!useReference || referencePlayer?.isPlaying == true)) {
++                            var shift = alignment.estimate(now, videoPosition, target, ratio)
 +                            val confirmed = alignment.confirmed
 +                            if (confirmed != null) {
 +                                verifiedReference = true
-+                                val rate = rateTracker.observe(videoPosition, target + confirmed, autoRate)
++                                val rate = if (fittedRatio == null && frameRate == DubFrameRate.NORMAL)
++                                    rateTracker.observe(videoPosition, target + confirmed, autoRate) else null
 +                                if (rate != null) {
 +                                    fittedOffset += videoPosition * (autoRate - rate)
 +                                    autoRate = rate
@@ -1961,6 +2004,7 @@ index 0000000..3ed598f
 +                            if (shift != null) {
 +                                fittedOffset += shift
 +                                lastCorrection = shift
++                                showSyncNotice("Senkron düzeltildi · $shift ms")
 +                                android.util.Log.i("ManualDub", "Automatic alignment: $shift ms")
 +                                setSyncWindow(false)
 +                                schedule.verify()
@@ -2016,6 +2060,9 @@ index 0000000..3ed598f
 +        setSyncWindow(false)
 +        schedule.restart()
 +        resetRate()
++        noticeJob?.cancel()
++        syncNotice = null
++        lastResult = null
 +        lastCorrection = null
 +        anchor = null
 +        fittedRatio = null
@@ -2051,11 +2098,219 @@ index 0000000..3ed598f
 +    }
 +}
 +
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvObservedState.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvObservedState.kt
+new file mode 100644
+index 0000000..fa40ba9
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvObservedState.kt
+@@ -0,0 +1,159 @@
++package com.nuvio.tv.ui.screens.player
++
++import android.content.Context
++import com.nuvio.tv.R
++import `is`.xyz.mpv.MPV
++import `is`.xyz.mpv.MPVNode
++
++/** Native property reads can block behind the decoder. Publish snapshots from MPV's event thread. */
++internal class MpvObservedState(private val context: Context) : MPV.EventObserver {
++    @Volatile var timePos = 0.0
++    @Volatile var audioPts: Double? = null
++    @Volatile var audioDelay = 0.0
++    @Volatile var duration = 0.0
++    @Volatile var cacheDuration = 0.0
++    @Volatile var paused = false
++    @Volatile var cachePaused = false
++    @Volatile var seeking = false
++    @Volatile var idle = false
++    @Volatile var seekable = true
++    @Volatile var eof = false
++    @Volatile var muted = false
++    @Volatile var path: String? = null
++    @Volatile var gamma: String? = null
++    @Volatile var aspect = 0.0
++    @Volatile var styledSubtitle: String? = null
++    @Volatile var subtitleText: String? = null
++    @Volatile var videoSelected = false
++    @Volatile var tracks = MpvTrackSnapshot(emptyList(), emptyList())
++    @Volatile var chapters = emptyList<PlayerChapter>()
++
++    fun observe(mpv: MPV) {
++        for (name in listOf("time-pos", "audio-pts", "duration", "audio-delay", "demuxer-cache-duration")) {
++            mpv.observeProperty(name, MPV.mpvFormat.MPV_FORMAT_DOUBLE)
++        }
++        for (name in listOf("pause", "paused-for-cache", "seeking", "core-idle", "seekable", "eof-reached", "mute")) {
++            mpv.observeProperty(name, MPV.mpvFormat.MPV_FORMAT_FLAG)
++        }
++        mpv.observeProperty("path", MPV.mpvFormat.MPV_FORMAT_STRING)
++        mpv.observeProperty("video-params/gamma", MPV.mpvFormat.MPV_FORMAT_STRING)
++        mpv.observeProperty("video-params/aspect", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
++        mpv.observeProperty("sub-text/ass", MPV.mpvFormat.MPV_FORMAT_STRING)
++        mpv.observeProperty(MPV_TRACK_LIST_PROPERTY, MPV.mpvFormat.MPV_FORMAT_NODE)
++        mpv.observeProperty(MPV_CHAPTER_LIST_PROPERTY, MPV.mpvFormat.MPV_FORMAT_NODE)
++    }
++
++    fun reset() {
++        timePos = 0.0
++        audioPts = null
++        audioDelay = 0.0
++        duration = 0.0
++        cacheDuration = 0.0
++        paused = false
++        cachePaused = false
++        seeking = false
++        idle = false
++        seekable = true
++        eof = false
++        muted = false
++        path = null
++        gamma = null
++        aspect = 0.0
++        styledSubtitle = null
++        subtitleText = null
++        videoSelected = false
++        tracks = MpvTrackSnapshot(emptyList(), emptyList())
++        chapters = emptyList()
++    }
++
++    override fun event(eventId: Int, data: MPVNode) = Unit
++    override fun eventProperty(property: String, value: Long) = Unit
++
++    override fun eventProperty(property: String) {
++        when (property) {
++            "audio-pts" -> audioPts = null
++            "time-pos" -> timePos = 0.0
++            "path" -> path = null
++            "duration" -> duration = 0.0
++            "demuxer-cache-duration" -> cacheDuration = 0.0
++            "video-params/gamma" -> gamma = null
++            "video-params/aspect" -> aspect = 0.0
++            "sub-text/ass" -> styledSubtitle = null
++            MPV_SUB_TEXT_PROPERTY -> subtitleText = null
++        }
++    }
++
++    override fun eventProperty(property: String, value: Boolean) {
++        when (property) {
++            "pause" -> paused = value
++            "paused-for-cache" -> cachePaused = value
++            "seeking" -> seeking = value
++            "core-idle" -> idle = value
++            "seekable" -> seekable = value
++            "eof-reached" -> eof = value
++            "mute" -> muted = value
++        }
++    }
++
++    override fun eventProperty(property: String, value: String) {
++        when (property) {
++            "path" -> path = value
++            "video-params/gamma" -> gamma = value
++            "sub-text/ass" -> styledSubtitle = value
++            MPV_SUB_TEXT_PROPERTY -> subtitleText = value
++        }
++    }
++
++    override fun eventProperty(property: String, value: Double) {
++        when (property) {
++            "time-pos" -> timePos = value
++            "audio-pts" -> audioPts = value
++            "audio-delay" -> audioDelay = value
++            "duration" -> duration = value
++            "demuxer-cache-duration" -> cacheDuration = value
++            "video-params/aspect" -> aspect = value
++        }
++    }
++
++    override fun eventProperty(property: String, value: MPVNode) {
++        when (property) {
++            MPV_TRACK_LIST_PROPERTY -> updateTracks(value)
++            MPV_CHAPTER_LIST_PROPERTY -> chapters = value.asArray().orEmpty().mapNotNull { node ->
++                val fields = node.asMap() ?: return@mapNotNull null
++                val seconds = fields["time"]?.asDouble() ?: return@mapNotNull null
++                PlayerChapter(kotlin.math.round(seconds * 1000).toLong(), fields["title"]?.asString())
++            }
++        }
++    }
++
++    private fun updateTracks(value: MPVNode) {
++        var hasVideo = false
++        val items = value.asArray().orEmpty().mapNotNull { node ->
++            val fields = node.asMap() ?: return@mapNotNull null
++            val type = fields["type"]?.asString() ?: return@mapNotNull null
++            val selected = fields["selected"]?.asBoolean() == true
++            if (type == "video" && selected) hasVideo = true
++            if (type != "audio" && type != "sub") return@mapNotNull null
++            val id = fields["id"]?.asInt()?.toInt() ?: return@mapNotNull null
++            val language = fields["lang"]?.asString()?.trim()?.takeIf { it.isNotEmpty() }
++            val title = fields["title"]?.asString()?.trim()?.takeIf { it.isNotEmpty() }
++            val fallback = if (type == "audio") R.string.player_track_audio_fallback
++                else R.string.player_track_subtitle_fallback
++            MpvTrack(
++                id = id,
++                type = type,
++                name = title ?: language ?: context.getString(fallback, id),
++                language = language,
++                codec = fields["codec"]?.asString(),
++                channelCount = fields["demux-channel-count"]?.asInt()?.toInt()
++                    ?: fields["audio-channels"]?.asInt()?.toInt(),
++                isSelected = selected,
++                isForced = type == "sub" && (fields["forced"]?.asBoolean() == true ||
++                    listOfNotNull(title, language).any { it.contains("forced", ignoreCase = true) }),
++                isExternal = fields["external"]?.asBoolean() == true
++            )
++        }
++        videoSelected = hasVideo
++        tracks = MpvTrackSnapshot(items.filter { it.type == "audio" }, items.filter { it.type == "sub" })
++    }
++}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
-index 81f7ef5..eddea93 100644
+index 81f7ef5..668b572 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
-@@ -211,6 +211,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+@@ -32,18 +32,13 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+ 
+     private var initialized = false
+     private val playbackFailure = AtomicReference<String?>(null)
+-    private val failureObserver = object : MPV.EventObserver {
++    private val state = MpvObservedState(context)
++    private val failureObserver = object : MPV.EventObserver by state {
+         override fun event(eventId: Int, data: MPVNode) {
+             if (eventId == MPV.mpvEvent.MPV_EVENT_END_FILE) {
+                 mpvPlaybackFailure(data)?.let(playbackFailure::set)
+             }
+         }
+-        override fun eventProperty(property: String) = Unit
+-        override fun eventProperty(property: String, value: Long) = Unit
+-        override fun eventProperty(property: String, value: Boolean) = Unit
+-        override fun eventProperty(property: String, value: String) = Unit
+-        override fun eventProperty(property: String, value: Double) = Unit
+-        override fun eventProperty(property: String, value: MPVNode) = Unit
+     }
+ 
+     fun consumePlaybackFailure(): String? = playbackFailure.getAndSet(null)
+@@ -55,9 +50,12 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+     private var requestedMediaUrl: String? = null
+     private var pathAtMediaRequest: String? = null
+     private var hardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.HARDWARE_DIRECT
++    private val translatedArm = android.os.Build.SUPPORTED_ABIS.firstOrNull() == "x86" &&
++        android.os.Build.SUPPORTED_ABIS.contains("armeabi-v7a")
++    private fun decoder(mode: MpvHardwareDecodeMode): String =
++        if (translatedArm) MPV_HWDEC_DISABLED else mode.toMpvHwdecValue()
+     private var hi10pGnextSoftwareFallbackActive = false
+     private var appliedHi10pGnextSoftwareFallback: Boolean? = null
+-    private var cachedTrackList: MpvTrackListCache? = null
+     private var currentAspectMode: AspectMode = AspectMode.ORIGINAL
+     private var pendingAspectRetryCount = 0
+     private var styledSubtitlesEnabled = false
+@@ -81,7 +79,6 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+             cacheDir = context.cacheDir.path
+         )
+         initialized = true
+-        mpv.addObserver(failureObserver)
+     }
+ 
+     fun setMedia(
+@@ -211,6 +208,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
      private fun applyDefaultTrackSelectionForNewLoad() {
          runCatching {
              // Let mpv choose the default streams for every new media load.
@@ -2063,17 +2318,135 @@ index 81f7ef5..eddea93 100644
              mpv.setPropertyString("aid", "auto")
              mpv.setPropertyString("sid", "auto")
              mpv.setPropertyBoolean("sub-visibility", !styledSubtitlesEnabled)
-@@ -234,6 +235,9 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
-         return mpv.getPropertyBoolean("paused-for-cache") == true
+@@ -221,31 +219,35 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+ 
+     fun setPaused(paused: Boolean) {
+         if (!initialized) return
++        state.paused = paused
+         mpv.setPropertyBoolean("pause", paused)
+     }
+ 
+     fun isPlayingNow(): Boolean {
+         if (!initialized) return false
+-        return mpv.getPropertyBoolean("pause") == false
++        return !state.paused
+     }
+ 
+     fun isPausedForCacheNow(): Boolean {
+         if (!initialized) return false
+-        return mpv.getPropertyBoolean("paused-for-cache") == true
++        return state.cachePaused
      }
  
 +    internal fun isSeekingNow(): Boolean =
-+        initialized && mpv.getPropertyBoolean("seeking") == true
++        initialized && state.seeking
 +
      fun demuxerCacheDurationSec(): Double {
          if (!initialized) return 0.0
-         return mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0
-@@ -344,6 +348,17 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+-        return mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0
++        return state.cacheDuration
+     }
+ 
+     fun isCoreIdleNow(): Boolean {
+         if (!initialized) return false
+-        return mpv.getPropertyBoolean("core-idle") == true
++        return state.idle
+     }
+ 
+     fun markMediaRequested(url: String) {
+-        val path = if (initialized) mpv.getPropertyString("path") else null
++        val path = if (initialized) state.path else null
+         pathAtMediaRequest = mpvPathBaselineForRequest(url, requestedMediaUrl, pathAtMediaRequest, path)
+         requestedMediaUrl = url
+     }
+@@ -259,13 +261,13 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         return isMpvPositionFromMediaRequest(
+             requestedUrl = requestedMediaUrl,
+             pathAtRequest = pathAtMediaRequest,
+-            currentPath = mpv.getPropertyString("path")
++            currentPath = state.path
+         )
+     }
+ 
+     fun isEofReached(): Boolean {
+         if (!initialized) return false
+-        return mpv.getPropertyBoolean("eof-reached") == true
++        return state.eof
+     }
+ 
+     fun seekToMs(positionMs: Long) {
+@@ -284,14 +286,14 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+ 
+     fun currentSubtitleText(): String? {
+         if (!initialized) return null
+-        return mpv.getPropertyString(MPV_SUB_TEXT_PROPERTY)
++        return state.subtitleText
+     }
+ 
+     fun syncStyledSubtitles(enabled: Boolean): String? {
+         styledSubtitlesEnabled = enabled
+         if (!initialized) return null
+         return runCatching {
+-            val codec = mpv.getPropertyString("current-tracks/sub/codec")?.lowercase(Locale.US)
++            val codec = state.tracks.subtitleTracks.firstOrNull { it.isSelected }?.codec?.lowercase(Locale.US)
+             val isAss = isAssSubtitleCodec(codec)
+             if (appliedStyleIsAss != isAss) {
+                 applySubtitleStyleForCodec(codec)
+@@ -299,44 +301,41 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+                 applyAssSubtitleOverride(isAss, if (isAss) lastAppliedAssSubtitleStyle else lastAppliedSubtitleStyle)
+             }
+             val styled = enabled && codec != null && codec in MPV_STYLED_SUBTITLE_CODECS
+-            val sid = mpv.getPropertyString(MPV_SID_PROPERTY)
++            val sid = state.tracks.subtitleTracks.firstOrNull { it.isSelected }?.id?.toString()
+             if (sid != null && sid != "no" && sid != "false") {
+                 mpv.setPropertyBoolean("sub-visibility", !styled)
+             }
+-            if (styled) mpv.getPropertyString("sub-text/ass") ?: mpv.getPropertyString(MPV_SUB_TEXT_PROPERTY) else null
++            if (styled) state.styledSubtitle ?: state.subtitleText else null
+         }.getOrNull()
+     }
+ 
+     fun currentPositionMs(): Long {
+         if (!initialized) return 0L
+-        val timePos = mpv.getPropertyDouble("time-pos/full")
+-            ?: mpv.getPropertyDouble("time-pos")
+-            ?: 0.0
++        val timePos = state.timePos
+         val seconds = mpvPlaybackPositionSec(
+             timePosSec = timePos,
+-            audioPtsSec = mpv.getPropertyDouble("audio-pts"),
+-            seeking = mpv.getPropertyBoolean("seeking") == true,
+-            audioDelaySec = mpv.getPropertyDouble("audio-delay") ?: 0.0
++            audioPtsSec = state.audioPts,
++            seeking = state.seeking,
++            audioDelaySec = state.audioDelay
+         )
+         return (seconds * 1000.0).roundToLong().coerceAtLeast(0L)
+     }
+ 
+     fun durationMs(): Long {
+         if (!initialized) return 0L
+-        val seconds = mpv.getPropertyDouble("duration/full") ?: 0.0
++        val seconds = state.duration
+         return (seconds * 1000.0).roundToLong().coerceAtLeast(0L)
+     }
+ 
+     /** Live HLS/DASH in mpv is typically reported as not seekable. VOD HLS is seekable. */
+     fun isLiveStreamNow(): Boolean {
+         if (!initialized) return false
+-        return mpv.getPropertyBoolean("seekable") == false
++        return !state.seekable
+     }
+ 
+     fun hasVideoTrackSelectedNow(): Boolean {
+         if (!initialized) return false
+-        val vid = mpv.getPropertyString("vid")?.trim()
+-        return !vid.isNullOrBlank() && !vid.equals("no", ignoreCase = true)
++        return state.videoSelected
+     }
+ 
+     fun setPlaybackSpeed(speed: Float) {
+@@ -344,6 +343,17 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
          mpv.setPropertyDouble("speed", speed.toDouble())
      }
  
@@ -2086,11 +2459,279 @@ index 81f7ef5..eddea93 100644
 +    }
 +
 +    internal fun isAudioMuted(): Boolean =
-+        initialized && mpv.getPropertyBoolean("mute") == true
++        initialized && state.muted
 +
      fun applyAudioAmplificationDb(db: Int) {
          if (!initialized) return
          val clampedDb = db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
+@@ -377,7 +387,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         hardwareDecodeMode = mode
+         if (!initialized || hi10pGnextSoftwareFallbackActive) return
+         runCatching {
+-            mpv.setPropertyString("hwdec", mode.toMpvHwdecValue())
++            mpv.setPropertyString("hwdec", decoder(mode))
+         }.onFailure {
+             Log.w(TAG, "Failed to apply mpv hardware decode mode ($mode): ${it.message}")
+         }
+@@ -388,7 +398,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         if (!initialized || appliedHi10pGnextSoftwareFallback == active) return
+         runCatching {
+             val videoOutput = if (active) MPV_VIDEO_OUTPUT_GPU_NEXT else MPV_VIDEO_OUTPUT_GPU
+-            val hardwareDecoder = if (active) MPV_HWDEC_DISABLED else hardwareDecodeMode.toMpvHwdecValue()
++            val hardwareDecoder = if (active) MPV_HWDEC_DISABLED else decoder(hardwareDecodeMode)
+             setVo(videoOutput)
+             mpv.setPropertyString("vo", videoOutput)
+             mpv.setPropertyString("hwdec", hardwareDecoder)
+@@ -508,7 +518,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         lastAppliedAssSubtitleStyle = assStyle
+         if (!initialized) return
+         runCatching {
+-            applySubtitleStyleForCodec(mpv.getPropertyString("current-tracks/sub/codec")?.lowercase(Locale.US))
++            applySubtitleStyleForCodec(state.tracks.subtitleTracks.firstOrNull { it.isSelected }?.codec?.lowercase(Locale.US))
+         }.onFailure {
+             Log.w(TAG, "Failed to apply subtitle style on mpv: ${it.message}")
+         }
+@@ -603,7 +613,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+     /** True for PQ/HLG video, false for any other transfer, null until mpv knows the video params. */
+     fun readVideoIsHdr(): Boolean? {
+         if (!initialized) return null
+-        val gamma = runCatching { mpv.getPropertyString("video-params/gamma") }.getOrNull()
++        val gamma = state.gamma
+             ?.trim()
+             ?.lowercase(Locale.ROOT)
+             ?.takeIf { it.isNotBlank() }
+@@ -639,30 +649,8 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+ 
+     private fun subtitleScale(style: SubtitleStyleSettings): Double = (style.size / 100.0).coerceIn(0.5, 3.0)
+ 
+-    private fun isAssOrSsaSubtitleSelectedNow(): Boolean {
+-        if (!initialized) return false
+-        val trackCount = mpv.getPropertyInt("track-list/count") ?: return false
+-        if (trackCount <= 0) return false
+-
+-        val selectedSubtitleId = mpv.getPropertyString("sid")?.toIntOrNull()
+-            ?: mpv.getPropertyInt("current-tracks/sub/id")
+-
+-        for (i in 0 until trackCount) {
+-            val type = mpv.getPropertyString("track-list/$i/type")?.lowercase(Locale.US) ?: continue
+-            if (type != "sub") continue
+-
+-            val isSelectedByFlag = mpv.getPropertyBoolean("track-list/$i/selected") == true
+-            val trackId = mpv.getPropertyInt("track-list/$i/id")
+-            val isSelected = isSelectedByFlag || (selectedSubtitleId != null && trackId == selectedSubtitleId)
+-            if (!isSelected) continue
+-
+-            val codec = mpv.getPropertyString("track-list/$i/codec")
+-                ?.trim()
+-                ?.lowercase(Locale.US)
+-                ?: return false
+-            return codec.contains("ass") || codec.contains("ssa")
+-        }
+-        return false
++    private fun isAssOrSsaSubtitleSelectedNow(): Boolean = state.tracks.subtitleTracks.any {
++        it.isSelected && (it.codec == "ass" || it.codec == "ssa")
+     }
+ 
+     fun selectAudioTrackById(trackId: Int): Boolean {
+@@ -793,112 +781,9 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         }
+     }
+ 
+-    /**
+-     * Polled with playback progress, so only the selection is read each time: what each track is
+-     * comes from [readTrackList], read again only when the file or its track count changes (a file
+-     * can carry close to a hundred tracks, a dozen properties each), or for a few ticks while an
+-     * audio track still lacks its channel count.
+-     */
+-    fun readTrackSnapshot(): MpvTrackSnapshot {
+-        if (!initialized) return MpvTrackSnapshot(emptyList(), emptyList())
+-        val trackCount = runCatching { mpv.getPropertyInt("track-list/count") ?: 0 }
+-            .getOrDefault(0)
+-        if (trackCount <= 0) {
+-            return MpvTrackSnapshot(emptyList(), emptyList())
+-        }
+-
+-        val path = mpv.getPropertyString("path")
+-        val cached = cachedTrackList?.takeIf { it.path == path && it.count == trackCount }
+-        val tracks = if (cached != null && !cached.awaitsChannelCount()) {
+-            cached.tracks
+-        } else {
+-            readTrackList(trackCount).also {
+-                cachedTrackList = MpvTrackListCache(
+-                    path = path,
+-                    count = trackCount,
+-                    tracks = it,
+-                    channelCountRetriesLeft = cached?.let { previous -> previous.channelCountRetriesLeft - 1 }
+-                        ?: TRACK_CHANNEL_COUNT_RETRIES
+-                )
+-            }
+-        }
++    fun readTrackSnapshot(): MpvTrackSnapshot = state.tracks
+ 
+-        val selectedAudioTrackId = mpv.getPropertyString("aid")?.toIntOrNull()
+-            ?: mpv.getPropertyInt("current-tracks/audio/id")
+-        val selectedSubtitleTrackId = mpv.getPropertyString("sid")?.toIntOrNull()
+-            ?: mpv.getPropertyInt("current-tracks/sub/id")
+-
+-        return MpvTrackSnapshot(
+-            audioTracks = tracks.filter { it.type == "audio" }
+-                .map { it.copy(isSelected = it.id == selectedAudioTrackId) },
+-            subtitleTracks = tracks.filter { it.type == "sub" }
+-                .map { it.copy(isSelected = it.id == selectedSubtitleTrackId) }
+-        )
+-    }
+-
+-    /** The audio and subtitle tracks of the loaded file, without their selection. */
+-    private fun readTrackList(trackCount: Int): List<MpvTrack> {
+-        val tracks = mutableListOf<MpvTrack>()
+-        for (i in 0 until trackCount) {
+-            val type = mpv.getPropertyString("track-list/$i/type")?.lowercase() ?: continue
+-            if (type != "audio" && type != "sub") continue
+-            val id = mpv.getPropertyInt("track-list/$i/id") ?: continue
+-            val language = mpv.getPropertyString("track-list/$i/lang")
+-                ?.trim()
+-                ?.takeIf { it.isNotBlank() }
+-            val title = mpv.getPropertyString("track-list/$i/title")
+-                ?.trim()
+-                ?.takeIf { it.isNotBlank() }
+-            val codec = mpv.getPropertyString("track-list/$i/codec")
+-                ?.trim()
+-                ?.takeIf { it.isNotBlank() }
+-            val external = mpv.getPropertyBoolean("track-list/$i/external") == true
+-
+-            tracks += if (type == "audio") {
+-                MpvTrack(
+-                    id = id,
+-                    type = type,
+-                    name = title ?: language ?: context.getString(com.nuvio.tv.R.string.player_track_audio_fallback, id),
+-                    language = language,
+-                    codec = codec,
+-                    channelCount = mpv.getPropertyInt("track-list/$i/demux-channel-count")
+-                        ?: mpv.getPropertyInt("track-list/$i/audio-channels")
+-                        ?: mpv.getPropertyInt("track-list/$i/channels"),
+-                    isSelected = false,
+-                    isForced = false,
+-                    isExternal = external
+-                )
+-            } else {
+-                val forced = (mpv.getPropertyBoolean("track-list/$i/forced") == true) ||
+-                    listOfNotNull(title, language).any { it.contains("forced", ignoreCase = true) }
+-                MpvTrack(
+-                    id = id,
+-                    type = type,
+-                    name = title ?: language ?: context.getString(com.nuvio.tv.R.string.player_track_subtitle_fallback, id),
+-                    language = language,
+-                    codec = codec,
+-                    channelCount = null,
+-                    isSelected = false,
+-                    isForced = forced,
+-                    isExternal = external
+-                )
+-            }
+-        }
+-        return tracks
+-    }
+-
+-    fun readChapters(): List<PlayerChapter> {
+-        if (!initialized) return emptyList()
+-        val count = runCatching { mpv.getPropertyInt("chapter-list/count") ?: 0 }.getOrDefault(0)
+-        if (count <= 0) return emptyList()
+-        return (0 until count).mapNotNull { i ->
+-            val seconds = mpv.getPropertyDouble("chapter-list/$i/time") ?: return@mapNotNull null
+-            PlayerChapter(
+-                startMs = (seconds * 1000.0).roundToLong(),
+-                title = mpv.getPropertyString("chapter-list/$i/title")?.trim()?.takeIf { it.isNotBlank() }
+-            )
+-        }
+-    }
++    fun readChapters(): List<PlayerChapter> = state.chapters
+ 
+     fun releasePlayer() {
+         if (!initialized) return
+@@ -916,7 +801,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         requestedMediaUrl = null
+         pathAtMediaRequest = null
+         appliedHi10pGnextSoftwareFallback = null
+-        cachedTrackList = null
++        state.reset()
+         appliedAssOverride = null
+         appliedStyleIsAss = null
+         appliedAssBold = null
+@@ -939,7 +824,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         mpv.setOptionString("sub-ass-force-margins", "yes")
+         mpv.setOptionString(
+             "hwdec",
+-            if (hi10pGnextSoftwareFallbackActive) MPV_HWDEC_DISABLED else hardwareDecodeMode.toMpvHwdecValue()
++            if (hi10pGnextSoftwareFallbackActive) MPV_HWDEC_DISABLED else decoder(hardwareDecodeMode)
+         )
+         appliedHi10pGnextSoftwareFallback = hi10pGnextSoftwareFallbackActive
+         mpv.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
+@@ -963,10 +848,8 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+     }
+ 
+     override fun observeProperties() {
+-        // Progress is polled by PlayerRuntimeController. Track-list and chapter-list changes are
+-        // pushed so the poll can skip re-reading unchanged lists.
+-        mpv.observeProperty(MPV_TRACK_LIST_PROPERTY, MPV.mpvFormat.MPV_FORMAT_NONE)
+-        mpv.observeProperty(MPV_CHAPTER_LIST_PROPERTY, MPV.mpvFormat.MPV_FORMAT_NONE)
++        mpv.addObserver(failureObserver)
++        state.observe(mpv)
+         mpv.observeProperty(MPV_SID_PROPERTY, MPV.mpvFormat.MPV_FORMAT_STRING)
+         mpv.observeProperty(MPV_SUB_TEXT_PROPERTY, MPV.mpvFormat.MPV_FORMAT_STRING)
+     }
+@@ -1048,25 +931,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+     private fun readVideoAspectRatio(): Float? {
+         if (!initialized) return null
+ 
+-        val directAspect = runCatching {
+-            mpv.getPropertyDouble("video-out-params/aspect")
+-                ?: mpv.getPropertyDouble("video-params/aspect")
+-        }.getOrNull()
+-        if (directAspect != null && directAspect > 0.0) {
+-            return directAspect.toFloat()
+-        }
+-
+-        val width = runCatching {
+-            mpv.getPropertyInt("video-out-params/dw")
+-                ?: mpv.getPropertyInt("video-params/w")
+-        }.getOrNull() ?: return null
+-        val height = runCatching {
+-            mpv.getPropertyInt("video-out-params/dh")
+-                ?: mpv.getPropertyInt("video-params/h")
+-        }.getOrNull() ?: return null
+-        if (width <= 0 || height <= 0) return null
+-
+-        return width.toFloat() / height.toFloat()
++        return state.aspect.takeIf { it > 0.0 }?.toFloat()
+     }
+ 
+     companion object {
+@@ -1083,8 +948,6 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+         private const val MPV_MAX_VOLUME_PERCENT = 400.0
+         private const val ASPECT_RETRY_DELAY_MS = 120L
+         private const val MAX_ASPECT_RETRY_COUNT = 10
+-        /** Track list re-reads (one per tick) while an audio track has no channel count yet. */
+-        private const val TRACK_CHANNEL_COUNT_RETRIES = 10
+         private const val SUBTITLE_VERTICAL_OFFSET_MIN = -20
+         private const val SUBTITLE_VERTICAL_OFFSET_MAX = 50
+         private const val MPV_SUB_POS_AT_BOTTOM = 103.4
+@@ -1094,16 +957,6 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+     }
+ }
+ 
+-private class MpvTrackListCache(
+-    val path: String?,
+-    val count: Int,
+-    val tracks: List<MpvTrack>,
+-    val channelCountRetriesLeft: Int
+-) {
+-    fun awaitsChannelCount(): Boolean =
+-        channelCountRetriesLeft > 0 && tracks.any { it.type == "audio" && it.channelCount == null }
+-}
+-
+ data class MpvTrackSnapshot(
+     val audioTracks: List<MpvTrack>,
+     val subtitleTracks: List<MpvTrack>
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
 index 682c6b7..48c5e91 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
@@ -2193,6 +2834,19 @@ index 9927c5c..94b80cc 100644
      if (isUsingMpvEngine()) {
          mpvView?.let { view ->
              if (exact) view.seekToMsExact(positionMs) else view.seekToMs(positionMs)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpvEvents.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpvEvents.kt
+index 07d4e60..f2c0373 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpvEvents.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpvEvents.kt
+@@ -116,7 +116,7 @@ internal class MpvEventRelay(
+     }
+ 
+     override fun eventProperty(property: String, value: Double) = Unit
+-    override fun eventProperty(property: String, value: MPVNode) = Unit
++    override fun eventProperty(property: String, value: MPVNode) = eventProperty(property)
+ 
+     private fun syncStyledSubtitles() {
+         controller.scope.launch {
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt
 index 96f2802..04d1bc7 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt
@@ -2207,7 +2861,7 @@ index 96f2802..04d1bc7 100644
              logSwitchTrace(
                  stage = "restore-audio",
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
-index 6516968..a8b8719 100644
+index 6516968..5c34bac 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
 @@ -67,6 +67,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -2239,7 +2893,7 @@ index 6516968..a8b8719 100644
                  onShowSubtitleDialog = { viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay) },
                  onToggleSubtitles = { viewModel.onEvent(PlayerEvent.OnToggleSubtitles) },
                  onShowSpeedDialog = { viewModel.onEvent(PlayerEvent.OnShowSpeedDialog) },
-@@ -1662,6 +1670,14 @@ fun PlayerScreen(
+@@ -1662,6 +1670,26 @@ fun PlayerScreen(
              )
          }
  
@@ -2251,10 +2905,22 @@ index 6516968..a8b8719 100644
 +            }
 +        }
 +
++        val syncNotice = viewModel.controller.manualDub.syncNotice
++        if (syncNotice != null && !showDubSync) {
++            androidx.compose.material3.Text(
++                text = syncNotice,
++                color = Color.White,
++                modifier = Modifier.align(Alignment.TopCenter)
++                    .padding(top = 32.dp)
++                    .background(Color.Black.copy(alpha = 0.84f), RoundedCornerShape(12.dp))
++                    .padding(horizontal = 20.dp, vertical = 12.dp)
++            )
++        }
++
          // Aspect ratio indicator (floating pill)
          AnimatedVisibility(
              visible = uiState.showAspectRatioIndicator,
-@@ -2036,11 +2052,19 @@ fun PlayerScreen(
+@@ -2036,11 +2064,19 @@ fun PlayerScreen(
          }
  
          // Audio track dialog
@@ -2277,7 +2943,7 @@ index 6516968..a8b8719 100644
              audioAmplificationDb = uiState.audioAmplificationDb,
              isAmplificationAvailable = uiState.isAudioAmplificationAvailable,
              persistAmplification = uiState.persistAudioAmplification,
-@@ -2048,8 +2072,16 @@ fun PlayerScreen(
+@@ -2048,8 +2084,16 @@ fun PlayerScreen(
              isCenterMixAvailable = uiState.isCenterMixAvailable,
              nightMode = uiState.nightMode,
              isNightModeAvailable = uiState.isNightModeAvailable,
@@ -2296,7 +2962,7 @@ index 6516968..a8b8719 100644
              onAmplificationChange = { viewModel.onEvent(PlayerEvent.OnSetAudioAmplificationDb(it)) },
              onPersistAmplificationChange = {
                  viewModel.onEvent(PlayerEvent.OnSetPersistAudioAmplification(it))
-@@ -2920,6 +2952,8 @@ private fun PlayerControlsOverlay(
+@@ -2920,6 +2964,8 @@ private fun PlayerControlsOverlay(
      onShowPartyPanel: (() -> Unit)?,
      partyActive: Boolean,
      onShowAudioDialog: () -> Unit,
@@ -2305,7 +2971,7 @@ index 6516968..a8b8719 100644
      onShowSubtitleDialog: () -> Unit,
      onToggleSubtitles: () -> Unit,
      onShowSpeedDialog: () -> Unit,
-@@ -3193,6 +3227,19 @@ private fun PlayerControlsOverlay(
+@@ -3193,6 +3239,19 @@ private fun PlayerControlsOverlay(
                          )
                      }
  
@@ -2313,7 +2979,7 @@ index 6516968..a8b8719 100644
 +                        ControlButton(
 +                            icon = Icons.Default.AutoAwesome,
 +                            contentDescription = "Ses senkronu",
-+                            contentColor = Color(0xFFC5A5FF),
++                            contentColor = if (viewModel.controller.manualDub.syncActive) Color.Red else Color.White,
 +                            focusRequester = dubSyncFocus,
 +                            onClick = onShowDubSync,
 +                            upFocusRequester = progressUpTarget,
