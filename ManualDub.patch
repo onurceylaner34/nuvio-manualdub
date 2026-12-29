@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..15111b1 100644
+index 5987ec8..80f9fa2 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -14,8 +14,8 @@ index 5987ec8..15111b1 100644
          targetSdk = 36
 -        versionCode = 1089
 -        versionName = "1.2.0-beta.10"
-+        versionCode = 1092
-+        versionName = "1.2.0-beta.10.3"
++        versionCode = 1093
++        versionName = "1.2.0-beta.10.4"
  
          buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
          buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
@@ -1069,12 +1069,111 @@ index 0000000..ea618eb
 +    }
 +}
 +
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
+new file mode 100644
+index 0000000..ea28436
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
+@@ -0,0 +1,45 @@
++package com.nuvio.tv.ui.screens.player
++
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.unit.dp
++import com.nuvio.tv.ui.components.NuvioDialog
++import com.nuvio.tv.ui.screens.settings.SettingsToggleRow
++
++@Composable
++internal fun DubSyncDialog(dub: ManualDub, onDismiss: () -> Unit) {
++    val options = dub.syncOptions
++    val first = remember { FocusRequester() }
++    NuvioDialog(
++        title = "Ses senkronu",
++        subtitle = dub.syncInfo,
++        onDismiss = onDismiss,
++        width = 570.dp,
++        contentSpacing = 8.dp
++    ) {
++        SettingsToggleRow(
++            title = "Film ve bölüm başı senkronu",
++            subtitle = "Dublajı seçtikten sonra ilk 60 saniye",
++            checked = options.opening,
++            onToggle = { dub.updateSyncOptions(options.copy(opening = !options.opening)) },
++            modifier = Modifier.focusRequester(first)
++        )
++        SettingsToggleRow(
++            title = "Her 10 dakikada bir doğrula",
++            subtitle = "Her kontrolde 60 saniye boyunca farkı ölç",
++            checked = options.periodic,
++            onToggle = { dub.updateSyncOptions(options.copy(periodic = !options.periodic)) }
++        )
++        SettingsToggleRow(
++            title = "Sürekli otomatik senkron",
++            subtitle = "Oynatma boyunca izle ve doğrulanan farkı düzelt",
++            checked = options.continuous,
++            onToggle = { dub.updateSyncOptions(options.copy(continuous = !options.continuous)) }
++        )
++        LaunchedEffect(Unit) { first.requestFocus() }
++    }
++}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt
+new file mode 100644
+index 0000000..9894f52
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt
+@@ -0,0 +1,42 @@
++package com.nuvio.tv.ui.screens.player
++
++internal data class DubSyncOptions(
++    val opening: Boolean = true,
++    val periodic: Boolean = true,
++    val continuous: Boolean = false
++)
++
++/** Count only time spent playing the selected dub, independent of seek position. */
++internal class DubSyncSchedule {
++    private var lastTick: Long? = null
++    private var playedMs = 0L
++    private var verifyUntil = 0L
++    private var wasPlaying = false
++
++    fun restart() {
++        lastTick = null
++        playedMs = 0L
++        verifyUntil = 0L
++        wasPlaying = false
++    }
++
++    fun verify() {
++        verifyUntil = playedMs + WINDOW_MS
++    }
++
++    fun tick(now: Long, playing: Boolean, options: DubSyncOptions): Boolean {
++        val elapsed = lastTick?.let { (now - it).coerceIn(0L, 1_000L) } ?: 0L
++        lastTick = now
++        if (playing && wasPlaying) playedMs += elapsed
++        wasPlaying = playing
++        return options.continuous ||
++            (options.opening && playedMs < WINDOW_MS) ||
++            (options.periodic && playedMs >= PERIOD_MS && playedMs % PERIOD_MS < WINDOW_MS) ||
++            (playedMs < verifyUntil && (options.opening || options.periodic))
++    }
++
++    private companion object {
++        const val WINDOW_MS = 60_000L
++        const val PERIOD_MS = 600_000L
++    }
++}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
 new file mode 100644
-index 0000000..cc11e9a
+index 0000000..b94e92a
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
-@@ -0,0 +1,672 @@
+@@ -0,0 +1,715 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import androidx.compose.runtime.getValue
@@ -1116,6 +1215,45 @@ index 0000000..cc11e9a
 +
 +internal class ManualDub(private val controller: PlayerRuntimeController) {
 +    internal val alignment = DubAlignment()
++    private val schedule = DubSyncSchedule()
++    private val preferences = controller.context.getSharedPreferences("dub_sync", android.content.Context.MODE_PRIVATE)
++    var syncOptions by mutableStateOf(
++        DubSyncOptions(
++            opening = preferences.getBoolean("opening", true),
++            periodic = preferences.getBoolean("periodic", true),
++            continuous = preferences.getBoolean("continuous", false)
++        )
++    )
++        private set
++    private var analyzing by mutableStateOf(false)
++    private var lastCorrection by mutableStateOf<Int?>(null)
++    private val canAnalyze get() = active != null && anchor == null && fittedRatio == null &&
++        frameRate == DubFrameRate.NORMAL && delayMs == 0
++
++    val syncInfo: String get() = when {
++        active == null -> "Ses menüsünden harici bir dublaj seçin."
++        !canAnalyze -> "Manuel ayar etkin. Otomatik takip için ses ayarlarını sıfırlayın."
++        referenceFailed -> "Ana ses okunamadı. Manuel senkron kullanabilirsiniz."
++        analyzing -> alignment.status
++        syncOptions.opening || syncOptions.periodic || syncOptions.continuous -> "Kontrol bekleniyor"
++        else -> "Otomatik takip kapalı"
++    } + (lastCorrection?.let { " · Son düzeltme: $it ms" } ?: "")
++
++    fun updateSyncOptions(options: DubSyncOptions) {
++        syncOptions = options
++        preferences.edit().putBoolean("opening", options.opening)
++            .putBoolean("periodic", options.periodic).putBoolean("continuous", options.continuous).apply()
++        if (!options.continuous && !options.opening && !options.periodic) setSyncWindow(false)
++    }
++
++    private fun setSyncWindow(enabled: Boolean) {
++        if (enabled == analyzing) return
++        analyzing = enabled
++        alignment.reset(enabled)
++        if (!enabled) releaseReference()
++        nextReference = 0L
++        android.util.Log.i("ManualDub", "Sync window: ${if (enabled) "started" else "ended"}")
++    }
 +    private var anchor by mutableStateOf<Pair<Long, Long>?>(null)
 +    private var fittedRatio by mutableStateOf<Double?>(null)
 +    private var fittedOffset = 0.0
@@ -1129,13 +1267,13 @@ index 0000000..cc11e9a
 +        anchor != null -> "En az 1 dk sonra gecikmeyi düzeltip tekrar kaydet"
 +        fittedRatio != null -> "Hız: ${"%.5f".format(java.util.Locale.US, ratio)}×"
 +        controller.isUsingMpvEngine() && referenceFailed -> "Otomatik eşleşme yok · İki nokta seç"
-+        else -> "Otomatik senkron · ${alignment.status}" +
++        else -> "Otomatik senkron · ${if (analyzing) alignment.status else "Kontrol bekleniyor"}" +
 +            if (fittedOffset == 0.0) "" else "\nDüzeltme: ${fittedOffset.roundToLong()} ms"
 +    }
 +
 +    fun calibrate() {
 +        if (active == null) return
-+        alignment.reset(false)
++        setSyncWindow(false)
 +        val video = controller.currentPlaybackPositionMs() ?: return
 +        val audio = targetPosition()
 +        val first = anchor
@@ -1160,7 +1298,6 @@ index 0000000..cc11e9a
 +        delayMs = 0
 +        frameRate = DubFrameRate.NORMAL
 +        referenceFailed = false
-+        alignment.reset(active != null)
 +        onVideoSeek()
 +    }
 +    private data class AudioOption(val group: Tracks.Group, val index: Int, val title: String)
@@ -1266,17 +1403,14 @@ index 0000000..cc11e9a
 +        fittedRatio = null
 +        fittedOffset = 0.0
 +        anchor = null
-+        alignment.reset(false)
 +        onVideoSeek()
 +    }
 +
 +    fun onVideoSeek() {
 +        val player = auxiliary ?: return
 +        if (waitingForLanguage) return
-+        alignment.reset(active != null && anchor == null &&
-+            fittedRatio == null && frameRate == DubFrameRate.NORMAL && delayMs == 0)
-+        releaseReference()
-+        nextReference = 0L
++        setSyncWindow(false)
++        if (canAnalyze) schedule.verify()
 +        player.pause()
 +        pendingSeekAt = android.os.SystemClock.elapsedRealtime()
 +        lastSeekTarget = null
@@ -1339,6 +1473,10 @@ index 0000000..cc11e9a
 +        val option = options.getOrNull(index) ?: return
 +        val player = auxiliary ?: return
 +        if (choice == index && active != null) return
++        if (choice != index) {
++            schedule.restart()
++            lastCorrection = null
++        }
 +        choice = index
 +        android.util.Log.i("ManualDub", "Requested audio: ${option.title} · $index")
 +        waitingForLanguage = false
@@ -1453,8 +1591,7 @@ index 0000000..cc11e9a
 +    }
 +
 +    private fun updateMpvReference(now: Long, playing: Boolean, position: Long, speed: Float) {
-+        if (referenceFailed || anchor != null || fittedRatio != null ||
-+            frameRate != DubFrameRate.NORMAL || delayMs != 0) {
++        if (referenceFailed || !analyzing) {
 +            releaseReference()
 +            return
 +        }
@@ -1464,7 +1601,7 @@ index 0000000..cc11e9a
 +        }
 +        val current = referencePlayer
 +        if (current != null) {
-+            if (now - referenceStart > 30000 || current.playbackState == Player.STATE_ENDED) {
++            if (now - referenceStart > 60000 || current.playbackState == Player.STATE_ENDED) {
 +                releaseReference()
 +                nextReference = now + 15000
 +            } else {
@@ -1650,7 +1787,7 @@ index 0000000..cc11e9a
 +                            }
 +                            main?.volume = 0f
 +                            active = source
-+                            alignment.reset(true)
++                            schedule.restart()
 +                            feedback = "Etkin · ${requested?.title ?: options.firstOrNull()?.title.orEmpty()}"
 +                            android.util.Log.i("ManualDub", "Activated audio: ${requested?.title ?: options.firstOrNull()?.title}")
 +                            player.volume = originalVolume
@@ -1659,11 +1796,14 @@ index 0000000..cc11e9a
 +                        val speed = main?.playbackParameters
 +                            ?: androidx.media3.common.PlaybackParameters(controller.uiState.value.playbackSpeed)
 +                        val videoPosition = controller.currentPlaybackPositionMs() ?: 0L
-+                        if (mpv != null) updateMpvReference(now, playing, videoPosition, speed.speed)
-+                        if (playing && (main != null || referencePlayer?.isPlaying == true)) {
++                        val window = schedule.tick(now, playing && player.isPlaying, syncOptions)
++                        setSyncWindow(window && canAnalyze && !referenceFailed)
++                        if (mpv != null && analyzing) updateMpvReference(now, playing, videoPosition, speed.speed)
++                        if (analyzing && playing && (main != null || referencePlayer?.isPlaying == true)) {
 +                            val shift = alignment.estimate(now, videoPosition, player.currentPosition)
 +                            if (shift != null) {
 +                                fittedOffset += shift
++                                lastCorrection = shift
 +                                android.util.Log.i("ManualDub", "Automatic alignment: $shift ms")
 +                                onVideoSeek()
 +                                continue
@@ -1712,7 +1852,9 @@ index 0000000..cc11e9a
 +        releaseReference()
 +        referenceFailed = false
 +        nextReference = 0L
-+        alignment.reset(false)
++        setSyncWindow(false)
++        schedule.restart()
++        lastCorrection = null
 +        anchor = null
 +        fittedRatio = null
 +        fittedOffset = 0.0
@@ -1808,7 +1950,7 @@ index 682c6b7..48c5e91 100644
          stopServerPlayback()
          cancelStreamFallback()
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
-index 447f878..fdc314f 100644
+index 447f878..3e3ce03 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
 @@ -945,6 +945,7 @@ internal fun PlayerRuntimeController.initializePlayer(
@@ -1819,7 +1961,15 @@ index 447f878..fdc314f 100644
                  subtitleDelayUsProvider = { subtitleDelayUs.get() + streamSubtitleDelayUs.get() },
                  audioDelayUsProvider = audioDelayUs::get,
                  shouldNormalizeCuePositionProvider = { true },
-@@ -2147,7 +2148,9 @@ internal fun resolvePreferredAudioLanguages(
+@@ -1239,6 +1240,7 @@ internal fun PlayerRuntimeController.initializePlayer(
+                         reason: Int
+                     ) {
+                         if (isReleasingPlayer || reason != Player.DISCONTINUITY_REASON_SEEK) return
++                        manualDub.onVideoSeek()
+                         // Holding the seek button emits a discontinuity per step, and reading the
+                         // span set on each one is real work on a cache holding thousands of spans.
+                         val seekedToMs = newPosition.positionMs
+@@ -2147,7 +2149,9 @@ internal fun resolvePreferredAudioLanguages(
              AudioLanguageOption.DEFAULT,
              AudioLanguageOption.DEVICE,
              SUBTITLE_LANGUAGE_FORCED -> null
@@ -1830,7 +1980,7 @@ index 447f878..fdc314f 100644
              else -> normalized
          }
      }
-@@ -2317,6 +2320,7 @@ private const val SEEK_SOURCE_SETTLE_MS = 800L
+@@ -2317,6 +2321,7 @@ private const val SEEK_SOURCE_SETTLE_MS = 800L
  
  private class SubtitleOffsetRenderersFactory(
      context: Context,
@@ -1838,7 +1988,7 @@ index 447f878..fdc314f 100644
      private val subtitleDelayUsProvider: () -> Long,
      private val audioDelayUsProvider: () -> Long,
      private val shouldNormalizeCuePositionProvider: () -> Boolean,
-@@ -2420,7 +2424,9 @@ private class SubtitleOffsetRenderersFactory(
+@@ -2420,7 +2425,9 @@ private class SubtitleOffsetRenderersFactory(
          // Audio sync hook: tap the base sink so the returned sink stays a PlaybackSpeedAwareAudioSink
          // and buildAudioRenderers keeps installing PlaybackSpeedAwareAudioRenderer.
          val playbackSpeedAwareAudioSink = PlaybackSpeedAwareAudioSink(
@@ -1895,10 +2045,54 @@ index 96f2802..04d1bc7 100644
              logSwitchTrace(
                  stage = "restore-audio",
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
-index 6516968..d89fc09 100644
+index 6516968..a8b8719 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
-@@ -2036,11 +2036,19 @@ fun PlayerScreen(
+@@ -67,6 +67,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+ import androidx.compose.material.icons.automirrored.filled.OpenInNew
+ import androidx.compose.material.icons.automirrored.filled.VolumeUp
+ import androidx.compose.material.icons.filled.Album
++import androidx.compose.material.icons.filled.AutoAwesome
+ import androidx.compose.material.icons.filled.AspectRatio
+ import androidx.compose.material.icons.filled.BugReport
+ import androidx.compose.material.icons.filled.Check
+@@ -243,6 +244,8 @@ fun PlayerScreen(
+     val isRtl = isRtlLayout()
+     val containerFocusRequester = remember { FocusRequester() }
+     val playPauseFocusRequester = remember { FocusRequester() }
++    var showDubSync by remember { mutableStateOf(false) }
++    val dubSyncFocus = remember { FocusRequester() }
+     val progressBarFocusRequester = remember { FocusRequester() }
+     val episodesFocusRequester = remember { FocusRequester() }
+     val chaptersFocusRequester = remember { FocusRequester() }
+@@ -1608,6 +1611,11 @@ fun PlayerScreen(
+                 },
+                 partyActive = partyState.party != null,
+                 onShowAudioDialog = { viewModel.onEvent(PlayerEvent.OnShowAudioOverlay) },
++                dubSyncFocus = dubSyncFocus,
++                onShowDubSync = {
++                    viewModel.controller.hideControlsJob?.cancel()
++                    showDubSync = true
++                },
+                 onShowSubtitleDialog = { viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay) },
+                 onToggleSubtitles = { viewModel.onEvent(PlayerEvent.OnToggleSubtitles) },
+                 onShowSpeedDialog = { viewModel.onEvent(PlayerEvent.OnShowSpeedDialog) },
+@@ -1662,6 +1670,14 @@ fun PlayerScreen(
+             )
+         }
+ 
++        if (showDubSync) {
++            DubSyncDialog(viewModel.controller.manualDub) {
++                showDubSync = false
++                viewModel.scheduleHideControls()
++                if (playerControlsVisible) dubSyncFocus.requestFocus()
++            }
++        }
++
+         // Aspect ratio indicator (floating pill)
+         AnimatedVisibility(
+             visible = uiState.showAspectRatioIndicator,
+@@ -2036,11 +2052,19 @@ fun PlayerScreen(
          }
  
          // Audio track dialog
@@ -1921,7 +2115,7 @@ index 6516968..d89fc09 100644
              audioAmplificationDb = uiState.audioAmplificationDb,
              isAmplificationAvailable = uiState.isAudioAmplificationAvailable,
              persistAmplification = uiState.persistAudioAmplification,
-@@ -2048,8 +2056,16 @@ fun PlayerScreen(
+@@ -2048,8 +2072,16 @@ fun PlayerScreen(
              isCenterMixAvailable = uiState.isCenterMixAvailable,
              nightMode = uiState.nightMode,
              isNightModeAvailable = uiState.isNightModeAvailable,
@@ -1940,6 +2134,35 @@ index 6516968..d89fc09 100644
              onAmplificationChange = { viewModel.onEvent(PlayerEvent.OnSetAudioAmplificationDb(it)) },
              onPersistAmplificationChange = {
                  viewModel.onEvent(PlayerEvent.OnSetPersistAudioAmplification(it))
+@@ -2920,6 +2952,8 @@ private fun PlayerControlsOverlay(
+     onShowPartyPanel: (() -> Unit)?,
+     partyActive: Boolean,
+     onShowAudioDialog: () -> Unit,
++    dubSyncFocus: FocusRequester,
++    onShowDubSync: () -> Unit,
+     onShowSubtitleDialog: () -> Unit,
+     onToggleSubtitles: () -> Unit,
+     onShowSpeedDialog: () -> Unit,
+@@ -3193,6 +3227,19 @@ private fun PlayerControlsOverlay(
+                         )
+                     }
+ 
++                    if (!isLivePlayback) {
++                        ControlButton(
++                            icon = Icons.Default.AutoAwesome,
++                            contentDescription = "Ses senkronu",
++                            contentColor = Color(0xFFC5A5FF),
++                            focusRequester = dubSyncFocus,
++                            onClick = onShowDubSync,
++                            upFocusRequester = progressUpTarget,
++                            onDownKey = onHideControls,
++                            onFocused = onResetHideTimer
++                        )
++                    }
++
+                     if (uiState.chapters.isNotEmpty() && !isLivePlayback) {
+                         ControlButton(
+                             icon = Icons.AutoMirrored.Filled.Toc,
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
 index a27ec01..ba626ff 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
