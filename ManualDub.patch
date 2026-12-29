@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..741eb0d 100644
+index 5987ec8..a728ad1 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -14,8 +14,8 @@ index 5987ec8..741eb0d 100644
          targetSdk = 36
 -        versionCode = 1089
 -        versionName = "1.2.0-beta.10"
-+        versionCode = 1090
-+        versionName = "1.2.0-beta.10.1"
++        versionCode = 1091
++        versionName = "1.2.0-beta.10.2"
  
          buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
          buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
@@ -97,10 +97,10 @@ index 9c45f69..8ba3724 100644
      /** Release tag and APK path of the update already downloaded, if any, so it survives the app being closed. */
 diff --git a/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt b/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt
 new file mode 100644
-index 0000000..8d93e65
+index 0000000..6d0f872
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,29 @@
 +package com.nuvio.tv
 +
 +import android.content.Context
@@ -108,9 +108,13 @@ index 0000000..8d93e65
 +
 +internal object LocalServiceSettings {
 +    private lateinit var preferences: SharedPreferences
++    private lateinit var secureStore: com.nuvio.tv.core.profile.ProtectedProfilePreferences
 +
 +    fun initialize(context: Context) {
 +        preferences = context.getSharedPreferences("local_service_settings", Context.MODE_PRIVATE)
++        secureStore = com.nuvio.tv.core.profile.ProtectedProfilePreferences(
++            context, "local_trakt_credentials", "local_trakt_credentials"
++        )
 +    }
 +
 +    fun read(key: String): String = preferences.getString(key, "").orEmpty()
@@ -122,6 +126,9 @@ index 0000000..8d93e65
 +    val tmdb get() = read("tmdb").ifBlank { BuildConfig.TMDB_API_KEY }
 +    val simkl get() = read("simkl").ifBlank { BuildConfig.SIMKL_CLIENT_ID }
 +    val mdblist get() = read("mdblist").ifBlank { BuildConfig.MDBLIST_CLIENT_ID }
++    val traktId get() = read("trakt_id").ifBlank { BuildConfig.TRAKT_CLIENT_ID }
++    val traktSecret by lazy { secureStore.read(0).orEmpty().ifBlank { BuildConfig.TRAKT_CLIENT_SECRET } }
++    fun saveTraktSecret(value: String) = secureStore.write(0, value.trim().ifEmpty { null })
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/NuvioApplication.kt b/app/src/main/java/com/nuvio/tv/NuvioApplication.kt
 index 856f9d0..98a1975 100644
@@ -148,11 +155,35 @@ index e065094..5e524e2 100644
          appVersion = BuildConfig.VERSION_NAME
      )
  
+diff --git a/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt b/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt
+index 2c60f81..ef01e82 100644
+--- a/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt
++++ b/app/src/main/java/com/nuvio/tv/core/di/NetworkModule.kt
+@@ -248,7 +248,7 @@ object NetworkModule {
+             val newRequest = request.newBuilder()
+                 .header("Content-Type", "application/json")
+                 .header("User-Agent", "NuvioTV/$version")
+-                .header("trakt-api-key", BuildConfig.TRAKT_CLIENT_ID)
++                .header("trakt-api-key", com.nuvio.tv.LocalServiceSettings.traktId)
+                 .header("trakt-api-version", "2")
+                 .build()
+ 
 diff --git a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
-index de31d0b..4f7a5c8 100644
+index de31d0b..e38ba51 100644
 --- a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
 +++ b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
-@@ -68,18 +68,18 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -46,6 +46,10 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     fun resolve(source: TmdbCollectionSource, page: Int = 1): Flow<NetworkResult<CatalogRow>> = flow {
+         emit(NetworkResult.Loading)
++        if (com.nuvio.tv.LocalServiceSettings.tmdb.isBlank()) {
++            emit(NetworkResult.Error("Ayarlar → Entegrasyonlar → TMDB bölümüne TMDB v3 API anahtarını girin."))
++            return@flow
++        }
+         val result = runCatching {
+             withContext(Dispatchers.IO) {
+                 val language = tmdbSettingsDataStore.settings.first().language
+@@ -68,18 +72,18 @@ class TmdbCollectionSourceResolver @Inject constructor(
  
      suspend fun searchCompanies(query: String): List<TmdbCompanySearchResult> = withContext(Dispatchers.IO) {
          if (query.isBlank()) return@withContext emptyList()
@@ -174,7 +205,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_list_not_found))
          TmdbSourceImportMetadata(
              title = body.name?.takeIf { it.isNotBlank() }
-@@ -88,7 +88,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -88,7 +92,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
  
      suspend fun collectionImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
          val language = tmdbSettingsDataStore.settings.first().language
@@ -183,7 +214,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_collection_not_found))
          TmdbSourceImportMetadata(
              title = body.name?.takeIf { it.isNotBlank() },
-@@ -97,7 +97,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -97,7 +101,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
      }
  
      suspend fun companyImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
@@ -192,7 +223,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_company_not_found))
          TmdbSourceImportMetadata(
              title = body.name?.takeIf { it.isNotBlank() },
-@@ -106,7 +106,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -106,7 +110,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
      }
  
      suspend fun networkImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
@@ -201,7 +232,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_network_not_found))
          TmdbSourceImportMetadata(
              title = body.name?.takeIf { it.isNotBlank() },
-@@ -116,7 +116,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -116,7 +120,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
  
      suspend fun personImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
          val language = tmdbSettingsDataStore.settings.first().language
@@ -210,7 +241,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_person_not_found))
          TmdbSourceImportMetadata(
              title = body.name?.takeIf { it.isNotBlank() },
-@@ -126,7 +126,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -126,7 +130,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
  
      suspend fun searchKeywords(query: String): Map<Int, String> = withContext(Dispatchers.IO) {
          if (query.isBlank()) return@withContext emptyMap()
@@ -219,7 +250,7 @@ index de31d0b..4f7a5c8 100644
              .mapNotNull { result ->
                  val name = result.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                  result.id to name
-@@ -137,8 +137,8 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -137,8 +141,8 @@ class TmdbCollectionSourceResolver @Inject constructor(
      suspend fun genres(mediaType: TmdbCollectionMediaType): Map<Int, String> = withContext(Dispatchers.IO) {
          val language = tmdbSettingsDataStore.settings.first().language
          val response = when (mediaType) {
@@ -230,7 +261,7 @@ index de31d0b..4f7a5c8 100644
          }
          response.body()?.genres.orEmpty().associate { it.id to it.name }
      }
-@@ -160,7 +160,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -160,7 +164,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
  
      private suspend fun resolveList(source: TmdbCollectionSource, language: String, page: Int): CatalogRow {
          val id = source.tmdbId ?: error(string(R.string.tmdb_error_missing_list_id))
@@ -239,7 +270,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_list_not_found))
          val items = body.items.orEmpty()
              .mapNotNull { it.toPreview() }
-@@ -176,7 +176,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -176,7 +180,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
  
      private suspend fun resolveCollection(source: TmdbCollectionSource, language: String): CatalogRow {
          val id = source.tmdbId ?: error(string(R.string.tmdb_error_missing_collection_id))
@@ -248,7 +279,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_collection_not_found))
          val items = body.parts.orEmpty()
              .mapNotNull {
-@@ -209,7 +209,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -209,7 +213,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
  
      private suspend fun resolvePersonCredits(source: TmdbCollectionSource, language: String): CatalogRow {
          val id = source.tmdbId ?: error(string(R.string.tmdb_error_missing_person_id))
@@ -257,7 +288,7 @@ index de31d0b..4f7a5c8 100644
              ?: error(string(R.string.tmdb_error_person_credits_not_found))
          val items = when (source.sourceType) {
              TmdbCollectionSourceType.DIRECTOR -> body.crew.orEmpty()
-@@ -237,7 +237,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -237,7 +241,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
          val today = LocalDate.now().toString()
          val response = when (mediaType) {
              TmdbCollectionMediaType.MOVIE -> tmdbApi.discoverMovies(
@@ -266,7 +297,7 @@ index de31d0b..4f7a5c8 100644
                  language = language,
                  page = page,
                  sortBy = movieSort(source.sortBy),
-@@ -266,7 +266,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+@@ -266,7 +270,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
                  withoutWatchProviders = filters.withoutWatchProviders
              ).body()
              TmdbCollectionMediaType.TV -> tmdbApi.discoverTv(
@@ -434,6 +465,61 @@ index 8386972..942dd85 100644
          if (!videoId.canRunLocalPlugins()) return null
  
          return PluginRequest(
+diff --git a/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt b/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
+index 71b1269..1d6d145 100644
+--- a/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
++++ b/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
+@@ -118,7 +118,7 @@ class TraktAuthService @Inject constructor(
+     }
+ 
+     fun hasRequiredCredentials(): Boolean {
+-        return BuildConfig.TRAKT_CLIENT_ID.isNotBlank() && BuildConfig.TRAKT_CLIENT_SECRET.isNotBlank()
++        return com.nuvio.tv.LocalServiceSettings.traktId.isNotBlank() && com.nuvio.tv.LocalServiceSettings.traktSecret.isNotBlank()
+     }
+ 
+     suspend fun getCurrentAuthState(): TraktAuthState = traktAuthDataStore.getCurrentState()
+@@ -157,7 +157,7 @@ class TraktAuthService @Inject constructor(
+         // Retry-After header when the server supplies a short back-off.
+         suspend fun requestOnce(): Response<TraktDeviceCodeResponseDto> =
+             traktApi.requestDeviceCode(
+-                TraktDeviceCodeRequestDto(clientId = BuildConfig.TRAKT_CLIENT_ID)
++                TraktDeviceCodeRequestDto(clientId = com.nuvio.tv.LocalServiceSettings.traktId)
+             )
+ 
+         var response = try {
+@@ -212,8 +212,8 @@ class TraktAuthService @Inject constructor(
+             traktApi.requestDeviceToken(
+                 TraktDeviceTokenRequestDto(
+                     code = deviceCode,
+-                    clientId = BuildConfig.TRAKT_CLIENT_ID,
+-                    clientSecret = BuildConfig.TRAKT_CLIENT_SECRET
++                    clientId = com.nuvio.tv.LocalServiceSettings.traktId,
++                    clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret
+                 )
+             )
+         } catch (e: IOException) {
+@@ -275,8 +275,8 @@ class TraktAuthService @Inject constructor(
+                 traktApi.refreshToken(
+                     TraktRefreshTokenRequestDto(
+                         refreshToken = refreshToken,
+-                        clientId = BuildConfig.TRAKT_CLIENT_ID,
+-                        clientSecret = BuildConfig.TRAKT_CLIENT_SECRET,
++                        clientId = com.nuvio.tv.LocalServiceSettings.traktId,
++                        clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret,
+                         redirectUri = traktRedirectUri()
+                     )
+                 )
+@@ -313,8 +313,8 @@ class TraktAuthService @Inject constructor(
+                     traktApi.revokeToken(
+                         TraktRevokeRequestDto(
+                             token = accessToken,
+-                            clientId = BuildConfig.TRAKT_CLIENT_ID,
+-                            clientSecret = BuildConfig.TRAKT_CLIENT_SECRET
++                            clientId = com.nuvio.tv.LocalServiceSettings.traktId,
++                            clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret
+                         )
+                     )
+                 }
 diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt
 index d8eca8c..bea6b8b 100644
 --- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt
@@ -1639,13 +1725,15 @@ index a27ec01..ba626ff 100644
              startByte = data.position(),
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt
 new file mode 100644
-index 0000000..dd9a826
+index 0000000..96f6d68
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,56 @@
 +package com.nuvio.tv.ui.screens.settings
 +
 +import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.foundation.rememberScrollState
 +import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableStateOf
@@ -1663,24 +1751,38 @@ index 0000000..dd9a826
 +    var tmdb by remember { mutableStateOf(LocalServiceSettings.read("tmdb")) }
 +    var simkl by remember { mutableStateOf(LocalServiceSettings.read("simkl")) }
 +    var mdblist by remember { mutableStateOf(LocalServiceSettings.read("mdblist")) }
++    var traktId by remember { mutableStateOf(LocalServiceSettings.read("trakt_id")) }
++    var traktSecret by remember { mutableStateOf("") }
++    var error by remember { mutableStateOf(false) }
 +    NuvioDialog(
 +        onDismiss = onDismiss,
 +        title = "Uygulama anahtarları",
 +        subtitle = "Yalnızca bu cihazda saklanır. Kaydettikten sonra uygulamayı yeniden başlatın.",
 +        width = 650.dp
 +    ) {
-+        Text("TMDB API anahtarı (v3)")
-+        NuvioTextField(tmdb, { tmdb = it }, Modifier.fillMaxWidth())
-+        Text("Simkl istemci kimliği")
-+        NuvioTextField(simkl, { simkl = it }, Modifier.fillMaxWidth())
-+        Text("MDBList istemci kimliği")
-+        NuvioTextField(mdblist, { mdblist = it }, Modifier.fillMaxWidth())
++        androidx.compose.foundation.layout.Column(
++            Modifier.verticalScroll(rememberScrollState())
++        ) {
++        NuvioTextField(tmdb, { tmdb = it }, Modifier.fillMaxWidth(), "TMDB API anahtarı (v3)")
++        NuvioTextField(simkl, { simkl = it }, Modifier.fillMaxWidth(), "Simkl istemci kimliği")
++        NuvioTextField(mdblist, { mdblist = it }, Modifier.fillMaxWidth(), "MDBList istemci kimliği")
++        NuvioTextField(traktId, { traktId = it }, Modifier.fillMaxWidth(), "Trakt istemci kimliği")
++        NuvioTextField(traktSecret, { traktSecret = it }, Modifier.fillMaxWidth(), "Trakt istemci sırrı")
++        if (error) Text("Trakt bilgileri kaydedilemedi")
 +        SettingsActionRow("Kaydet", null, onClick = {
++            if (traktSecret.isNotBlank() && runCatching {
++                    LocalServiceSettings.saveTraktSecret(traktSecret)
++                }.isFailure) {
++                error = true
++                return@SettingsActionRow
++            }
++            LocalServiceSettings.save("trakt_id", traktId)
 +            LocalServiceSettings.save("tmdb", tmdb)
 +            LocalServiceSettings.save("simkl", simkl)
 +            LocalServiceSettings.save("mdblist", mdblist)
 +            onDismiss()
 +        })
++        }
 +    }
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt
@@ -1710,3 +1812,28 @@ index 31b4a60..27ab80c 100644
                  item(key = "tmdb_modern_home_enabled") {
                      SettingsToggleRow(
                          title = stringResource(R.string.tmdb_modern_home_title),
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
+index 832ff41..1ed3450 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
+@@ -573,6 +573,8 @@ internal fun TrackingSettingsOverview(
+     val simklPresentation = simklConnectionPresentation(simklState)
+     val mdbListPresentation = mdbListConnectionPresentation(mdbListState)
+     val traktConnected = traktState.mode == TraktConnectionMode.CONNECTED
++    var showServiceSettings by remember { mutableStateOf(false) }
++    if (showServiceSettings) LocalServiceDialog { showServiceSettings = false }
+     val traktProgressActive = trackingState.watchProgressSource == WatchProgressSource.TRAKT
+ 
+     Column(
+@@ -597,6 +599,11 @@ internal fun TrackingSettingsOverview(
+                         title = stringResource(R.string.tracking_accounts_title),
+                         subtitle = stringResource(R.string.tracking_accounts_subtitle)
+                     ) {
++                        SettingsActionRow(
++                            title = "Uygulama anahtarları",
++                            subtitle = "Trakt, Simkl, MDBList ve TMDB",
++                            onClick = { showServiceSettings = true }
++                        )
+                         SettingsActionRow(
+                             title = stringResource(R.string.trakt_name),
+                             subtitle = traktPresentation.subtitle,
