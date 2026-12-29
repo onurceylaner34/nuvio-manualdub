@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..a728ad1 100644
+index 5987ec8..15111b1 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -8,17 +8,36 @@ index 5987ec8..a728ad1 100644
      alias(libs.plugins.android.application)
      alias(libs.plugins.kotlin.android)
      alias(libs.plugins.kotlin.compose)
-@@ -139,8 +139,8 @@ android {
+@@ -139,21 +139,21 @@ android {
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          minSdk = 24
          targetSdk = 36
 -        versionCode = 1089
 -        versionName = "1.2.0-beta.10"
-+        versionCode = 1091
-+        versionName = "1.2.0-beta.10.2"
++        versionCode = 1092
++        versionName = "1.2.0-beta.10.3"
  
          buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
          buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
+         buildConfigField("String", "TRAILER_API_URL", "\"${localProperties.getProperty("TRAILER_API_URL", "")}\"")
+         buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${localProperties.getProperty("IMDB_RATINGS_API_BASE_URL", "")}\"")
+-        buildConfigField("String", "TRAKT_CLIENT_ID", "\"${localProperties.getProperty("TRAKT_CLIENT_ID", "")}\"")
+-        buildConfigField("String", "TRAKT_CLIENT_SECRET", "\"${localProperties.getProperty("TRAKT_CLIENT_SECRET", "")}\"")
++        buildConfigField("String", "TRAKT_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "TRAKT_CLIENT_ID", System.getenv("TRAKT_CLIENT_ID").orEmpty())))
++        buildConfigField("String", "TRAKT_CLIENT_SECRET", buildConfigString(resolveProperty(devProperties, localProperties, "TRAKT_CLIENT_SECRET", System.getenv("TRAKT_CLIENT_SECRET").orEmpty())))
+         buildConfigField("String", "TRAKT_API_URL", "\"${localProperties.getProperty("TRAKT_API_URL", "https://api.trakt.tv/")}\"")
+         buildConfigField("String", "TRAKT_REDIRECT_URI", "\"${localProperties.getProperty("TRAKT_REDIRECT_URI", "urn:ietf:wg:oauth:2.0:oob")}\"")
+-        buildConfigField("String", "SIMKL_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "SIMKL_CLIENT_ID")))
+-        buildConfigField("String", "SIMKL_APP_NAME", buildConfigString(resolveProperty(devProperties, localProperties, "SIMKL_APP_NAME", "nuvio")))
+-        buildConfigField("String", "MDBLIST_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "MDBLIST_CLIENT_ID")))
+-        buildConfigField("String", "TMDB_API_KEY", "\"${localProperties.getProperty("TMDB_API_KEY", "")}\"")
++        buildConfigField("String", "SIMKL_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "SIMKL_CLIENT_ID", "c919310511e3677d8366057a1d21d48afcba8330219086e9a7c73c60c1e99aad")))
++        buildConfigField("String", "SIMKL_APP_NAME", buildConfigString(resolveProperty(devProperties, localProperties, "SIMKL_APP_NAME", "Nuvio Dublaj")))
++        buildConfigField("String", "MDBLIST_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "MDBLIST_CLIENT_ID", System.getenv("MDBLIST_CLIENT_ID").orEmpty())))
++        buildConfigField("String", "TMDB_API_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "TMDB_API_KEY", System.getenv("TMDB_API_KEY").orEmpty())))
+         buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
+         buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
+         buildConfigField("boolean", "DOVI_NATIVE_ENABLED", enableDoviNative.toString())
 @@ -179,8 +179,8 @@ android {
          buildConfigField("String", "SENTRY_DSN", buildConfigString(sentryDsn))
  
@@ -97,7 +116,7 @@ index 9c45f69..8ba3724 100644
      /** Release tag and APK path of the update already downloaded, if any, so it survives the app being closed. */
 diff --git a/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt b/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt
 new file mode 100644
-index 0000000..6d0f872
+index 0000000..f66e157
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt
 @@ -0,0 +1,29 @@
@@ -127,7 +146,7 @@ index 0000000..6d0f872
 +    val simkl get() = read("simkl").ifBlank { BuildConfig.SIMKL_CLIENT_ID }
 +    val mdblist get() = read("mdblist").ifBlank { BuildConfig.MDBLIST_CLIENT_ID }
 +    val traktId get() = read("trakt_id").ifBlank { BuildConfig.TRAKT_CLIENT_ID }
-+    val traktSecret by lazy { secureStore.read(0).orEmpty().ifBlank { BuildConfig.TRAKT_CLIENT_SECRET } }
++    val traktSecret get() = secureStore.read(0).orEmpty().ifBlank { BuildConfig.TRAKT_CLIENT_SECRET }
 +    fun saveTraktSecret(value: String) = secureStore.write(0, value.trim().ifEmpty { null })
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/NuvioApplication.kt b/app/src/main/java/com/nuvio/tv/NuvioApplication.kt
@@ -446,6 +465,67 @@ index 8c78416..4407e77 100644
                  ?.tvResults?.firstOrNull()?.id
          }
          return null
+diff --git a/app/src/main/java/com/nuvio/tv/data/remote/api/TraktApi.kt b/app/src/main/java/com/nuvio/tv/data/remote/api/TraktApi.kt
+index f5a1c8a..e11e5c1 100644
+--- a/app/src/main/java/com/nuvio/tv/data/remote/api/TraktApi.kt
++++ b/app/src/main/java/com/nuvio/tv/data/remote/api/TraktApi.kt
+@@ -50,22 +50,22 @@ import retrofit2.http.Query
+ 
+ interface TraktApi {
+ 
+-    @POST("oauth/device/code")
++    @POST("https://auth.trakt.tv/oauth/device/code")
+     suspend fun requestDeviceCode(
+         @Body body: TraktDeviceCodeRequestDto
+     ): Response<TraktDeviceCodeResponseDto>
+ 
+-    @POST("oauth/device/token")
++    @POST("https://auth.trakt.tv/oauth/device/token")
+     suspend fun requestDeviceToken(
+         @Body body: TraktDeviceTokenRequestDto
+     ): Response<TraktTokenResponseDto>
+ 
+-    @POST("oauth/token")
++    @POST("https://auth.trakt.tv/oauth/token")
+     suspend fun refreshToken(
+         @Body body: TraktRefreshTokenRequestDto
+     ): Response<TraktTokenResponseDto>
+ 
+-    @POST("oauth/revoke")
++    @POST("https://auth.trakt.tv/oauth/revoke")
+     suspend fun revokeToken(
+         @Body body: TraktRevokeRequestDto
+     ): Response<Unit>
+diff --git a/app/src/main/java/com/nuvio/tv/data/remote/dto/trakt/TraktAuthDtos.kt b/app/src/main/java/com/nuvio/tv/data/remote/dto/trakt/TraktAuthDtos.kt
+index 90e7e82..77c7130 100644
+--- a/app/src/main/java/com/nuvio/tv/data/remote/dto/trakt/TraktAuthDtos.kt
++++ b/app/src/main/java/com/nuvio/tv/data/remote/dto/trakt/TraktAuthDtos.kt
+@@ -21,14 +21,14 @@ data class TraktDeviceCodeResponseDto(
+ data class TraktDeviceTokenRequestDto(
+     @Json(name = "code") val code: String,
+     @Json(name = "client_id") val clientId: String,
+-    @Json(name = "client_secret") val clientSecret: String
++    @Json(name = "client_secret") val clientSecret: String?
+ )
+ 
+ @JsonClass(generateAdapter = true)
+ data class TraktRefreshTokenRequestDto(
+     @Json(name = "refresh_token") val refreshToken: String,
+     @Json(name = "client_id") val clientId: String,
+-    @Json(name = "client_secret") val clientSecret: String,
++    @Json(name = "client_secret") val clientSecret: String?,
+     @Json(name = "redirect_uri") val redirectUri: String,
+     @Json(name = "grant_type") val grantType: String = "refresh_token"
+ )
+@@ -37,7 +37,7 @@ data class TraktRefreshTokenRequestDto(
+ data class TraktRevokeRequestDto(
+     @Json(name = "token") val token: String,
+     @Json(name = "client_id") val clientId: String,
+-    @Json(name = "client_secret") val clientSecret: String
++    @Json(name = "client_secret") val clientSecret: String?
+ )
+ 
+ @JsonClass(generateAdapter = true)
 diff --git a/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt b/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt
 index 8386972..942dd85 100644
 --- a/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt
@@ -466,7 +546,7 @@ index 8386972..942dd85 100644
  
          return PluginRequest(
 diff --git a/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt b/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
-index 71b1269..1d6d145 100644
+index 71b1269..9b156a1 100644
 --- a/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
 +++ b/app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt
 @@ -118,7 +118,7 @@ class TraktAuthService @Inject constructor(
@@ -474,7 +554,7 @@ index 71b1269..1d6d145 100644
  
      fun hasRequiredCredentials(): Boolean {
 -        return BuildConfig.TRAKT_CLIENT_ID.isNotBlank() && BuildConfig.TRAKT_CLIENT_SECRET.isNotBlank()
-+        return com.nuvio.tv.LocalServiceSettings.traktId.isNotBlank() && com.nuvio.tv.LocalServiceSettings.traktSecret.isNotBlank()
++        return com.nuvio.tv.LocalServiceSettings.traktId.isNotBlank()
      }
  
      suspend fun getCurrentAuthState(): TraktAuthState = traktAuthDataStore.getCurrentState()
@@ -494,7 +574,7 @@ index 71b1269..1d6d145 100644
 -                    clientId = BuildConfig.TRAKT_CLIENT_ID,
 -                    clientSecret = BuildConfig.TRAKT_CLIENT_SECRET
 +                    clientId = com.nuvio.tv.LocalServiceSettings.traktId,
-+                    clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret
++                    clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret.takeIf { it.isNotBlank() }
                  )
              )
          } catch (e: IOException) {
@@ -505,7 +585,7 @@ index 71b1269..1d6d145 100644
 -                        clientId = BuildConfig.TRAKT_CLIENT_ID,
 -                        clientSecret = BuildConfig.TRAKT_CLIENT_SECRET,
 +                        clientId = com.nuvio.tv.LocalServiceSettings.traktId,
-+                        clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret,
++                        clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret.takeIf { it.isNotBlank() },
                          redirectUri = traktRedirectUri()
                      )
                  )
@@ -516,10 +596,47 @@ index 71b1269..1d6d145 100644
 -                            clientId = BuildConfig.TRAKT_CLIENT_ID,
 -                            clientSecret = BuildConfig.TRAKT_CLIENT_SECRET
 +                            clientId = com.nuvio.tv.LocalServiceSettings.traktId,
-+                            clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret
++                            clientSecret = com.nuvio.tv.LocalServiceSettings.traktSecret.takeIf { it.isNotBlank() }
                          )
                      )
                  }
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/OkHttpSimklEngine.kt b/app/src/main/java/com/nuvio/tv/data/simkl/OkHttpSimklEngine.kt
+index 811aede..be2069c 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/OkHttpSimklEngine.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/OkHttpSimklEngine.kt
+@@ -3,6 +3,7 @@ package com.nuvio.tv.data.simkl
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.withContext
+ import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.HttpUrl.Companion.toHttpUrl
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import okhttp3.ResponseBody
+@@ -20,7 +21,10 @@ class OkHttpSimklEngine(private val client: OkHttpClient) : SimklHttpEngine {
+     ): SimklRawHttpResponse = withContext(Dispatchers.IO) {
+         val builder = Request.Builder().url(url)
+         headers.forEach(builder::header)
+-        val requestBody = body.toRequestBody(JSON_MEDIA_TYPE)
++        val mediaType = if (url.toHttpUrl().encodedPath.startsWith("/oauth2/")) {
++            "application/x-www-form-urlencoded".toMediaType()
++        } else JSON_MEDIA_TYPE
++        val requestBody = body.toRequestBody(mediaType)
+         when (method) {
+             SimklHttpMethod.GET.name -> builder.get()
+             SimklHttpMethod.POST.name -> builder.post(requestBody)
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiClient.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiClient.kt
+index 8b2da38..54b3256 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiClient.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiClient.kt
+@@ -123,7 +123,7 @@ class SimklApiClient(
+                             headers = simklRequestHeaders(
+                                 configuration = configuration,
+                                 accessToken = token,
+-                                contentTypeJson = request.method != SimklHttpMethod.GET
++                                contentTypeJson = request.method != SimklHttpMethod.GET && !request.path.startsWith("/oauth2/")
+                             ),
+                             body = request.body
+                         )
 diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt
 index d8eca8c..bea6b8b 100644
 --- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt
@@ -533,6 +650,137 @@ index d8eca8c..bea6b8b 100644
      appName = BuildConfig.SIMKL_APP_NAME.ifBlank { "nuvio" },
      appVersion = BuildConfig.VERSION_NAME.ifBlank { "dev" }
  )
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthModels.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthModels.kt
+index d5a438c..f023e05 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthModels.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthModels.kt
+@@ -23,7 +23,8 @@ data class SimklPinSession(
+     val userCode: String,
+     val verificationUri: String,
+     val expiresAtEpochMs: Long,
+-    val intervalSeconds: Int
++    val intervalSeconds: Int,
++    val deviceCode: String? = null
+ )
+ 
+ data class SimklAuthState(
+@@ -88,6 +89,7 @@ internal data class SimklPinResponse(
+     @SerialName("device_code") val deviceCode: String? = null,
+     @SerialName("user_code") val userCode: String? = null,
+     @SerialName("verification_uri") val verificationUri: String? = null,
++    @SerialName("verification_uri_complete") val verificationUriComplete: String? = null,
+     @SerialName("verification_url") val verificationUrl: String? = null,
+     @SerialName("expires_in") val expiresIn: Long? = null,
+     val interval: Int? = null,
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthRepository.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthRepository.kt
+index aced1fe..280b59f 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthRepository.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/SimklAuthRepository.kt
+@@ -32,22 +32,22 @@ class SimklAuthRepository(
+     suspend fun startPinAuth(): SimklPinSession = mutex.withLock {
+         val authScope = storage.currentScope()
+         if (!hasRequiredCredentials()) throw SimklAuthException(SimklAuthError.MISSING_CLIENT_ID)
+-        val response = executeAuthRequest(SimklApiRequest(SimklHttpMethod.GET, "/oauth/pin", requiresAuthentication = false))
+-        val payload = decodePinResponse(response.body)
++        val payload = deviceRequest("device", "scope=media%3Aread+media%3Awrite")
+         val userCode = payload.userCode?.trim()?.takeIf(String::isNotBlank)
+-        val verificationUri = (payload.verificationUri ?: payload.verificationUrl)
++        val verificationUri = (payload.verificationUriComplete ?: payload.verificationUri)
+             ?.trim()
+             ?.takeIf(String::isNotBlank)
+         val expiresIn = payload.expiresIn?.takeIf { it > 0L }
+         val interval = payload.interval?.coerceAtLeast(1)
+-        if (payload.result != "OK" || userCode == null || verificationUri == null || expiresIn == null || interval == null) {
++        if (payload.deviceCode.isNullOrBlank() || userCode == null || verificationUri == null || expiresIn == null || interval == null) {
+             throw SimklAuthException(SimklAuthError.INVALID_PIN_RESPONSE)
+         }
+         val session = SimklPinSession(
+             userCode = userCode,
+             verificationUri = verificationUri,
+             expiresAtEpochMs = nowEpochMs() + expiresIn * 1_000L,
+-            intervalSeconds = interval
++            intervalSeconds = interval,
++            deviceCode = payload.deviceCode
+         )
+         if (!storage.savePinSession(session, authScope)) {
+             throw SimklAuthException(SimklAuthError.PIN_INVALIDATED)
+@@ -62,24 +62,34 @@ class SimklAuthRepository(
+             storage.clearPinSession(SimklAuthError.PIN_EXPIRED, authScope)
+             return@withLock SimklPinPollResult.Expired
+         }
+-        if (!PIN_PATTERN.matches(session.userCode)) {
++        val code = session.deviceCode
++        if (code.isNullOrBlank()) {
+             storage.clearPinSession(SimklAuthError.PIN_INVALIDATED, authScope)
+             return@withLock SimklPinPollResult.Invalidated
+         }
+-        val response = executeAuthRequest(
+-            SimklApiRequest(
+-                method = SimklHttpMethod.GET,
+-                path = "/oauth/pin/${session.userCode}",
+-                requiresAuthentication = false
+-            )
+-        )
+-        val payload = decodePinResponse(response.body)
+-        if (!payload.deviceCode.isNullOrBlank()) {
+-            storage.clearPinSession(SimklAuthError.PIN_INVALIDATED, authScope)
+-            return@withLock SimklPinPollResult.Invalidated
++        val payload = try {
++            val encoded = java.net.URLEncoder.encode(code, "UTF-8")
++            deviceRequest("token", "grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=$encoded")
++        } catch (error: SimklApiException) {
++            when (error.errorCode) {
++                "authorization_pending" -> return@withLock SimklPinPollResult.Pending
++                "slow_down" -> {
++                    storage.savePinSession(session.copy(intervalSeconds = session.intervalSeconds + 5), authScope)
++                    return@withLock SimklPinPollResult.Pending
++                }
++                "expired_token" -> {
++                    storage.clearPinSession(SimklAuthError.PIN_EXPIRED, authScope)
++                    return@withLock SimklPinPollResult.Expired
++                }
++                "access_denied", "invalid_grant" -> {
++                    storage.clearPinSession(SimklAuthError.PIN_INVALIDATED, authScope)
++                    return@withLock SimklPinPollResult.Invalidated
++                }
++                else -> throw SimklAuthException(SimklAuthError.NETWORK, error)
++            }
+         }
+         val token = payload.accessToken?.trim()?.takeIf(String::isNotBlank)
+-        if (payload.result == "OK" && token != null) {
++        if (token != null) {
+             if (!storage.completePinAuthorization(token, authScope)) {
+                 return@withLock SimklPinPollResult.Invalidated
+             }
+@@ -92,10 +102,19 @@ class SimklAuthRepository(
+             }
+             return@withLock SimklPinPollResult.Authorized
+         }
+-        if (payload.result == "KO") return@withLock SimklPinPollResult.Pending
+         throw SimklAuthException(SimklAuthError.INVALID_PIN_RESPONSE)
+     }
+ 
++    private suspend fun deviceRequest(endpoint: String, parameters: String): SimklPinResponse {
++        val clientId = java.net.URLEncoder.encode(configuration.clientId, "UTF-8")
++        val request = SimklApiRequest(
++            SimklHttpMethod.POST, "/oauth2/$endpoint",
++            body = "client_id=$clientId&$parameters",
++            requiresAuthentication = false
++        )
++        return decodePinResponse(apiClient.execute(request).body)
++    }
++
+     suspend fun refreshUserSettings(
+         activityWatermark: String? = null,
+         scope: SimklAuthScope = storage.currentScope()
+@@ -209,7 +228,4 @@ class SimklAuthRepository(
+         runCatching { json.decodeFromString<SimklPinResponse>(body) }
+             .getOrElse { throw SimklAuthException(SimklAuthError.INVALID_PIN_RESPONSE, it) }
+ 
+-    private companion object {
+-        val PIN_PATTERN = Regex("[A-Za-z0-9]{4,12}")
+-    }
+ }
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
 index 9f1801f..f331a79 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
@@ -1786,7 +2034,7 @@ index 0000000..96f6d68
 +    }
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt
-index 31b4a60..27ab80c 100644
+index 31b4a60..1357c01 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt
 @@ -54,6 +54,8 @@ fun TmdbSettingsContent(
@@ -1798,22 +2046,48 @@ index 31b4a60..27ab80c 100644
  
      Column(
          modifier = Modifier.fillMaxSize(),
-@@ -94,6 +96,13 @@ fun TmdbSettingsContent(
+@@ -94,6 +96,17 @@ fun TmdbSettingsContent(
                      )
                  }
  
 +                item(key = "local_services") {
 +                    SettingsActionRow(
 +                        title = "TMDB, Simkl ve MDBList",
-+                        subtitle = "Bu cihazdaki uygulama anahtarları",
++                        subtitle = if (com.nuvio.tv.LocalServiceSettings.tmdb.isBlank()) {
++                            "TMDB v3 API anahtarı eksik"
++                        } else {
++                            "TMDB v3 API anahtarı yapılandırıldı"
++                        },
 +                        onClick = { showServices = true }
 +                    )
 +                }
                  item(key = "tmdb_modern_home_enabled") {
                      SettingsToggleRow(
                          title = stringResource(R.string.tmdb_modern_home_title),
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingProviderDialogs.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingProviderDialogs.kt
+index 7d272a9..10c5116 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingProviderDialogs.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingProviderDialogs.kt
+@@ -120,7 +120,7 @@ internal fun TraktAccountDialog(
+             suppressFirstKeyUp = false
+         ) {
+             val displayUrl = state.verificationUrl ?: TRAKT_ACTIVATION_URL
+-            val qrUrl = state.deviceUserCode?.let { "$TRAKT_ACTIVATION_URL/$it" } ?: displayUrl
++            val qrUrl = state.deviceUserCode?.let { "${displayUrl.trimEnd('/')}/$it" } ?: displayUrl
+             TrackingDeviceAuthContent(
+                 providerName = stringResource(R.string.trakt_name),
+                 logo = logo,
+@@ -983,7 +983,7 @@ internal fun SimklRewatchUpgradeDialog(onDismiss: () -> Unit) {
+ }
+ 
+ private const val SIMKL_VIP_URL = "https://simkl.com/vip/"
+-private const val TRAKT_ACTIVATION_URL = "https://trakt.tv/activate"
++private const val TRAKT_ACTIVATION_URL = "https://auth.trakt.tv/activate"
+ private const val SIMKL_WEBSITE_URL = "https://simkl.com"
+ private const val SIMKL_SYNC_GUIDE_URL = "https://api.simkl.org/guides/sync"
+ private val TrackingBrandButtonContent = Color(0xFF171717)
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
-index 832ff41..1ed3450 100644
+index 832ff41..49b8877 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
 @@ -573,6 +573,8 @@ internal fun TrackingSettingsOverview(
@@ -1825,10 +2099,15 @@ index 832ff41..1ed3450 100644
      val traktProgressActive = trackingState.watchProgressSource == WatchProgressSource.TRAKT
  
      Column(
-@@ -597,6 +599,11 @@ internal fun TrackingSettingsOverview(
+@@ -597,6 +599,16 @@ internal fun TrackingSettingsOverview(
                          title = stringResource(R.string.tracking_accounts_title),
                          subtitle = stringResource(R.string.tracking_accounts_subtitle)
                      ) {
++                        androidx.compose.material3.Text(
++                            text = "Nuvio Dublaj uses Trakt but is not endorsed or certified by Trakt",
++                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
++                            color = NuvioTheme.colors.TextSecondary
++                        )
 +                        SettingsActionRow(
 +                            title = "Uygulama anahtarları",
 +                            subtitle = "Trakt, Simkl, MDBList ve TMDB",
