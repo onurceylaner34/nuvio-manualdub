@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..3b7f26a 100644
+index 5987ec8..741eb0d 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -8,6 +8,17 @@ index 5987ec8..3b7f26a 100644
      alias(libs.plugins.android.application)
      alias(libs.plugins.kotlin.android)
      alias(libs.plugins.kotlin.compose)
+@@ -139,8 +139,8 @@ android {
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         minSdk = 24
+         targetSdk = 36
+-        versionCode = 1089
+-        versionName = "1.2.0-beta.10"
++        versionCode = 1090
++        versionName = "1.2.0-beta.10.1"
+ 
+         buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
+         buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
 @@ -179,8 +179,8 @@ android {
          buildConfigField("String", "SENTRY_DSN", buildConfigString(sentryDsn))
  
@@ -84,6 +95,358 @@ index 9c45f69..8ba3724 100644
      }
  
      /** Release tag and APK path of the update already downloaded, if any, so it survives the app being closed. */
+diff --git a/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt b/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt
+new file mode 100644
+index 0000000..8d93e65
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/LocalServiceSettings.kt
+@@ -0,0 +1,22 @@
++package com.nuvio.tv
++
++import android.content.Context
++import android.content.SharedPreferences
++
++internal object LocalServiceSettings {
++    private lateinit var preferences: SharedPreferences
++
++    fun initialize(context: Context) {
++        preferences = context.getSharedPreferences("local_service_settings", Context.MODE_PRIVATE)
++    }
++
++    fun read(key: String): String = preferences.getString(key, "").orEmpty()
++
++    fun save(key: String, value: String) {
++        preferences.edit().putString(key, value.trim()).apply()
++    }
++
++    val tmdb get() = read("tmdb").ifBlank { BuildConfig.TMDB_API_KEY }
++    val simkl get() = read("simkl").ifBlank { BuildConfig.SIMKL_CLIENT_ID }
++    val mdblist get() = read("mdblist").ifBlank { BuildConfig.MDBLIST_CLIENT_ID }
++}
+diff --git a/app/src/main/java/com/nuvio/tv/NuvioApplication.kt b/app/src/main/java/com/nuvio/tv/NuvioApplication.kt
+index 856f9d0..98a1975 100644
+--- a/app/src/main/java/com/nuvio/tv/NuvioApplication.kt
++++ b/app/src/main/java/com/nuvio/tv/NuvioApplication.kt
+@@ -117,6 +117,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
+     override fun onCreate() {
+         // Before super.onCreate(): Hilt creates injected services there, and the budget is read once.
+         MemoryBudget.init(this)
++        LocalServiceSettings.initialize(this)
+         super.onCreate()
+         registerActivityLifecycleCallbacks(com.nuvio.tv.core.usenet.UsenetAppLifecycle())
+         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+diff --git a/app/src/main/java/com/nuvio/tv/core/di/MdbListModule.kt b/app/src/main/java/com/nuvio/tv/core/di/MdbListModule.kt
+index e065094..5e524e2 100644
+--- a/app/src/main/java/com/nuvio/tv/core/di/MdbListModule.kt
++++ b/app/src/main/java/com/nuvio/tv/core/di/MdbListModule.kt
+@@ -46,7 +46,7 @@ object MdbListModule {
+     @Provides
+     @Singleton
+     fun configuration(): MdbListConfiguration = MdbListConfiguration(
+-        clientId = BuildConfig.MDBLIST_CLIENT_ID,
++        clientId = com.nuvio.tv.LocalServiceSettings.mdblist,
+         appVersion = BuildConfig.VERSION_NAME
+     )
+ 
+diff --git a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
+index de31d0b..4f7a5c8 100644
+--- a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
++++ b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
+@@ -68,18 +68,18 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     suspend fun searchCompanies(query: String): List<TmdbCompanySearchResult> = withContext(Dispatchers.IO) {
+         if (query.isBlank()) return@withContext emptyList()
+-        tmdbApi.searchCompanies(BuildConfig.TMDB_API_KEY, query.trim()).body()?.results.orEmpty()
++        tmdbApi.searchCompanies(com.nuvio.tv.LocalServiceSettings.tmdb, query.trim()).body()?.results.orEmpty()
+     }
+ 
+     suspend fun searchCollections(query: String): List<TmdbCollectionSearchResult> = withContext(Dispatchers.IO) {
+         if (query.isBlank()) return@withContext emptyList()
+         val language = tmdbSettingsDataStore.settings.first().language
+-        tmdbApi.searchCollections(BuildConfig.TMDB_API_KEY, query.trim(), language).body()?.results.orEmpty()
++        tmdbApi.searchCollections(com.nuvio.tv.LocalServiceSettings.tmdb, query.trim(), language).body()?.results.orEmpty()
+     }
+ 
+     suspend fun listImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
+         val language = tmdbSettingsDataStore.settings.first().language
+-        val body = tmdbApi.getListDetails(id, BuildConfig.TMDB_API_KEY, language, 1).body()
++        val body = tmdbApi.getListDetails(id, com.nuvio.tv.LocalServiceSettings.tmdb, language, 1).body()
+             ?: error(string(R.string.tmdb_error_list_not_found))
+         TmdbSourceImportMetadata(
+             title = body.name?.takeIf { it.isNotBlank() }
+@@ -88,7 +88,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     suspend fun collectionImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
+         val language = tmdbSettingsDataStore.settings.first().language
+-        val body = tmdbApi.getCollectionDetails(id, BuildConfig.TMDB_API_KEY, language).body()
++        val body = tmdbApi.getCollectionDetails(id, com.nuvio.tv.LocalServiceSettings.tmdb, language).body()
+             ?: error(string(R.string.tmdb_error_collection_not_found))
+         TmdbSourceImportMetadata(
+             title = body.name?.takeIf { it.isNotBlank() },
+@@ -97,7 +97,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+     }
+ 
+     suspend fun companyImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
+-        val body = tmdbApi.getCompanyDetails(id, BuildConfig.TMDB_API_KEY).body()
++        val body = tmdbApi.getCompanyDetails(id, com.nuvio.tv.LocalServiceSettings.tmdb).body()
+             ?: error(string(R.string.tmdb_error_company_not_found))
+         TmdbSourceImportMetadata(
+             title = body.name?.takeIf { it.isNotBlank() },
+@@ -106,7 +106,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+     }
+ 
+     suspend fun networkImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
+-        val body = tmdbApi.getNetworkDetails(id, BuildConfig.TMDB_API_KEY).body()
++        val body = tmdbApi.getNetworkDetails(id, com.nuvio.tv.LocalServiceSettings.tmdb).body()
+             ?: error(string(R.string.tmdb_error_network_not_found))
+         TmdbSourceImportMetadata(
+             title = body.name?.takeIf { it.isNotBlank() },
+@@ -116,7 +116,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     suspend fun personImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {
+         val language = tmdbSettingsDataStore.settings.first().language
+-        val body = tmdbApi.getPersonDetails(id, BuildConfig.TMDB_API_KEY, language).body()
++        val body = tmdbApi.getPersonDetails(id, com.nuvio.tv.LocalServiceSettings.tmdb, language).body()
+             ?: error(string(R.string.tmdb_error_person_not_found))
+         TmdbSourceImportMetadata(
+             title = body.name?.takeIf { it.isNotBlank() },
+@@ -126,7 +126,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     suspend fun searchKeywords(query: String): Map<Int, String> = withContext(Dispatchers.IO) {
+         if (query.isBlank()) return@withContext emptyMap()
+-        tmdbApi.searchKeywords(BuildConfig.TMDB_API_KEY, query.trim()).body()?.results.orEmpty()
++        tmdbApi.searchKeywords(com.nuvio.tv.LocalServiceSettings.tmdb, query.trim()).body()?.results.orEmpty()
+             .mapNotNull { result ->
+                 val name = result.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                 result.id to name
+@@ -137,8 +137,8 @@ class TmdbCollectionSourceResolver @Inject constructor(
+     suspend fun genres(mediaType: TmdbCollectionMediaType): Map<Int, String> = withContext(Dispatchers.IO) {
+         val language = tmdbSettingsDataStore.settings.first().language
+         val response = when (mediaType) {
+-            TmdbCollectionMediaType.MOVIE -> tmdbApi.getMovieGenres(BuildConfig.TMDB_API_KEY, language)
+-            TmdbCollectionMediaType.TV -> tmdbApi.getTvGenres(BuildConfig.TMDB_API_KEY, language)
++            TmdbCollectionMediaType.MOVIE -> tmdbApi.getMovieGenres(com.nuvio.tv.LocalServiceSettings.tmdb, language)
++            TmdbCollectionMediaType.TV -> tmdbApi.getTvGenres(com.nuvio.tv.LocalServiceSettings.tmdb, language)
+         }
+         response.body()?.genres.orEmpty().associate { it.id to it.name }
+     }
+@@ -160,7 +160,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     private suspend fun resolveList(source: TmdbCollectionSource, language: String, page: Int): CatalogRow {
+         val id = source.tmdbId ?: error(string(R.string.tmdb_error_missing_list_id))
+-        val body = tmdbApi.getListDetails(id, BuildConfig.TMDB_API_KEY, language, page).body()
++        val body = tmdbApi.getListDetails(id, com.nuvio.tv.LocalServiceSettings.tmdb, language, page).body()
+             ?: error(string(R.string.tmdb_error_list_not_found))
+         val items = body.items.orEmpty()
+             .mapNotNull { it.toPreview() }
+@@ -176,7 +176,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     private suspend fun resolveCollection(source: TmdbCollectionSource, language: String): CatalogRow {
+         val id = source.tmdbId ?: error(string(R.string.tmdb_error_missing_collection_id))
+-        val body = tmdbApi.getCollectionDetails(id, BuildConfig.TMDB_API_KEY, language).body()
++        val body = tmdbApi.getCollectionDetails(id, com.nuvio.tv.LocalServiceSettings.tmdb, language).body()
+             ?: error(string(R.string.tmdb_error_collection_not_found))
+         val items = body.parts.orEmpty()
+             .mapNotNull {
+@@ -209,7 +209,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+ 
+     private suspend fun resolvePersonCredits(source: TmdbCollectionSource, language: String): CatalogRow {
+         val id = source.tmdbId ?: error(string(R.string.tmdb_error_missing_person_id))
+-        val body = tmdbApi.getPersonCombinedCredits(id, BuildConfig.TMDB_API_KEY, language).body()
++        val body = tmdbApi.getPersonCombinedCredits(id, com.nuvio.tv.LocalServiceSettings.tmdb, language).body()
+             ?: error(string(R.string.tmdb_error_person_credits_not_found))
+         val items = when (source.sourceType) {
+             TmdbCollectionSourceType.DIRECTOR -> body.crew.orEmpty()
+@@ -237,7 +237,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+         val today = LocalDate.now().toString()
+         val response = when (mediaType) {
+             TmdbCollectionMediaType.MOVIE -> tmdbApi.discoverMovies(
+-                apiKey = BuildConfig.TMDB_API_KEY,
++                apiKey = com.nuvio.tv.LocalServiceSettings.tmdb,
+                 language = language,
+                 page = page,
+                 sortBy = movieSort(source.sortBy),
+@@ -266,7 +266,7 @@ class TmdbCollectionSourceResolver @Inject constructor(
+                 withoutWatchProviders = filters.withoutWatchProviders
+             ).body()
+             TmdbCollectionMediaType.TV -> tmdbApi.discoverTv(
+-                apiKey = BuildConfig.TMDB_API_KEY,
++                apiKey = com.nuvio.tv.LocalServiceSettings.tmdb,
+                 language = language,
+                 page = page,
+                 sortBy = tvSort(source.sortBy),
+diff --git a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbMetadataService.kt b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbMetadataService.kt
+index 5cc4837..db0d8e1 100644
+--- a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbMetadataService.kt
++++ b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbMetadataService.kt
+@@ -40,7 +40,7 @@ import kotlinx.coroutines.sync.Semaphore
+ import kotlinx.coroutines.sync.withPermit
+ 
+ private const val TAG = "TmdbMetadataService"
+-private val TMDB_API_KEY = BuildConfig.TMDB_API_KEY
++private val TMDB_API_KEY get() = com.nuvio.tv.LocalServiceSettings.tmdb
+ private const val TMDB_TRAILER_FALLBACK_LANGUAGE = "en-US"
+ private const val TMDB_SEASON_REQUEST_CONCURRENCY = 4
+ private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
+diff --git a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbService.kt b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbService.kt
+index b04379f..733946b 100644
+--- a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbService.kt
++++ b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbService.kt
+@@ -14,7 +14,7 @@ import javax.inject.Inject
+ import javax.inject.Singleton
+ 
+ private const val TAG = "TmdbService"
+-private val TMDB_API_KEY = BuildConfig.TMDB_API_KEY
++private val TMDB_API_KEY get() = com.nuvio.tv.LocalServiceSettings.tmdb
+ 
+ /**
+  * Service to handle TMDB ID conversions and lookups.
+@@ -222,6 +222,7 @@ class TmdbService @Inject constructor(
+         
+         // If it's an IMDB ID, convert it
+         if (idPart.startsWith("tt")) {
++            if (TMDB_API_KEY.isBlank()) return null
+             val tmdbId = imdbToTmdb(idPart, normalizeMediaType(mediaType))
+             return tmdbId?.toString()
+         }
+diff --git a/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt b/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
+index 6440a10..f90e240 100644
+--- a/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
++++ b/app/src/main/java/com/nuvio/tv/core/usenet/BuiltInUsenetService.kt
+@@ -438,7 +438,7 @@ class BuiltInUsenetService @Inject constructor(
+                 val id = try { request.tmdbId ?: tmdb.ensureTmdbId(lookupId, type) }
+                     catch (e: CancellationException) { throw e }
+                     catch (_: Exception) { return@async null }
+-                val details = try { id?.toIntOrNull()?.let { tmdbApi.getTvDetails(it, BuildConfig.TMDB_API_KEY).body() } }
++                val details = try { id?.toIntOrNull()?.let { tmdbApi.getTvDetails(it, com.nuvio.tv.LocalServiceSettings.tmdb).body() } }
+                     catch (e: CancellationException) { throw e }
+                     catch (_: Exception) { null }
+                 SeriesLookup(id, details)
+@@ -757,7 +757,7 @@ class BuiltInUsenetService @Inject constructor(
+      */
+     private suspend fun namesakes(title: String, id: Int?, season: Int?, episode: Int?): Namesakes? = coroutineScope {
+         val found = try {
+-            tmdbApi.searchTv(BuildConfig.TMDB_API_KEY, title).body()?.results?.filter {
++            tmdbApi.searchTv(com.nuvio.tv.LocalServiceSettings.tmdb, title).body()?.results?.filter {
+                 it.id != id && (NewznabProtocol.sameName(it.name, title) || NewznabProtocol.sameName(it.originalName, title))
+             }
+         } catch (e: CancellationException) { throw e }
+@@ -775,7 +775,7 @@ class BuiltInUsenetService @Inject constructor(
+ 
+     /** Episode [season]x[episode] of series [id]; null when it has none or TMDB did not answer. */
+     private suspend fun episodeFacts(id: Int, season: Int, episode: Int): UsenetEpisodeFacts? = try {
+-        tmdbApi.getTvSeasonDetails(id, season, BuildConfig.TMDB_API_KEY).body()?.episodes
++        tmdbApi.getTvSeasonDetails(id, season, com.nuvio.tv.LocalServiceSettings.tmdb).body()?.episodes
+             ?.firstOrNull { it.episodeNumber == episode }?.let { found ->
+                 val aired = found.airDate?.let { day ->
+                     runCatching { LocalDate.parse(day).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
+@@ -801,7 +801,7 @@ class BuiltInUsenetService @Inject constructor(
+         val details = lookup?.details
+         // A movie comes with its other names, which its ID results are checked against.
+         val movie = if (request.series) null else try {
+-            id?.toIntOrNull()?.let { tmdbApi.getMovieNames(it, BuildConfig.TMDB_API_KEY).body() }
++            id?.toIntOrNull()?.let { tmdbApi.getMovieNames(it, com.nuvio.tv.LocalServiceSettings.tmdb).body() }
+         } catch (e: CancellationException) { throw e }
+         catch (_: Exception) { null }
+         val title = movie?.title ?: details?.title ?: details?.name
+@@ -810,7 +810,7 @@ class BuiltInUsenetService @Inject constructor(
+             namesakes(title, id?.toIntOrNull(), request.season, request.episode)
+         }
+         val tvdb = if (!request.series || !lookupIds) null else try {
+-            id?.toIntOrNull()?.let { tmdbApi.getTvExternalIds(it, BuildConfig.TMDB_API_KEY).body()?.tvdbId?.toString() }
++            id?.toIntOrNull()?.let { tmdbApi.getTvExternalIds(it, com.nuvio.tv.LocalServiceSettings.tmdb).body()?.tvdbId?.toString() }
+         } catch (e: CancellationException) { throw e }
+         catch (_: Exception) { null }
+         val original = (movie?.originalTitle ?: details?.originalTitle ?: details?.originalName)
+diff --git a/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt b/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
+index 08cf963..cfc918c 100644
+--- a/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
++++ b/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
+@@ -14,7 +14,7 @@ fun MetaPreviewDto.toDomainOrNull(catalogType: String, sourceAddonBaseUrl: Strin
+         type = ContentType.fromString(resolvedType),
+         rawType = resolvedType,
+         name = resolvedName,
+-        poster = poster,
++        poster = poster?.takeIf { it.isNotBlank() } ?: rawPosterUrl,
+         posterShape = PosterShape.fromString(posterShape),
+         background = background,
+         logo = logo,
+diff --git a/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt b/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt
+index e2e0b32..49c0f76 100644
+--- a/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt
++++ b/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt
+@@ -26,7 +26,7 @@ fun MetaDto.toDomain(episodeLabel: String = "Episode"): Meta {
+         type = ContentType.fromString(type),
+         rawType = type,
+         name = name,
+-        poster = poster,
++        poster = poster?.takeIf { it.isNotBlank() } ?: rawPosterUrl,
+         posterShape = PosterShape.fromString(posterShape),
+         background = background,
+         logo = logo,
+diff --git a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListEpisodeMappingService.kt b/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListEpisodeMappingService.kt
+index 8c78416..4407e77 100644
+--- a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListEpisodeMappingService.kt
++++ b/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListEpisodeMappingService.kt
+@@ -102,7 +102,7 @@ class MdbListEpisodeMappingService @Inject constructor(
+         val addon = addonEpisodes.episodes(contentId, "series")
+         if (addon.isEmpty()) return null
+         val tmdbId = tmdbShowId?.takeIf { it in 1..Int.MAX_VALUE }?.toInt() ?: lookupTmdbShowId(contentId) ?: return null
+-        val seasons = tmdbApi.getTvDetails(tmdbId, BuildConfig.TMDB_API_KEY, TMDB_LANGUAGE).body()
++        val seasons = tmdbApi.getTvDetails(tmdbId, com.nuvio.tv.LocalServiceSettings.tmdb, TMDB_LANGUAGE).body()
+             ?.seasons.orEmpty()
+             .mapNotNull { season ->
+                 val number = season.seasonNumber?.takeIf { it > 0 } ?: return@mapNotNull null
+@@ -120,7 +120,7 @@ class MdbListEpisodeMappingService @Inject constructor(
+             seasons.keys.sorted().map { season ->
+                 async {
+                     semaphore.withPermit {
+-                        tmdbApi.getTvSeasonDetails(tmdbId, season, BuildConfig.TMDB_API_KEY, TMDB_LANGUAGE).body()
++                        tmdbApi.getTvSeasonDetails(tmdbId, season, com.nuvio.tv.LocalServiceSettings.tmdb, TMDB_LANGUAGE).body()
+                             ?.episodes.orEmpty()
+                             .mapNotNull { episode ->
+                                 val number = episode.episodeNumber?.takeIf { it > 0 } ?: return@mapNotNull null
+@@ -141,7 +141,7 @@ class MdbListEpisodeMappingService @Inject constructor(
+         ids.tmdb?.takeIf { it in 1..Int.MAX_VALUE }?.let { return it.toInt() }
+         ids.imdb?.let { return tmdbService.imdbToTmdb(it, "series") }
+         ids.tvdb?.let { tvdb ->
+-            return tmdbApi.findByExternalId(tvdb, BuildConfig.TMDB_API_KEY, "tvdb_id").body()
++            return tmdbApi.findByExternalId(tvdb, com.nuvio.tv.LocalServiceSettings.tmdb, "tvdb_id").body()
+                 ?.tvResults?.firstOrNull()?.id
+         }
+         return null
+diff --git a/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt b/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt
+index 8386972..942dd85 100644
+--- a/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt
++++ b/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt
+@@ -551,6 +551,14 @@ class StreamRepositoryImpl @Inject constructor(
+             )
+         }
+ 
++        val imdb = videoId.substringBefore(':')
++        if (imdb.matches(Regex("tt[0-9]+"))) {
++            return PluginRequest(
++                id = imdb,
++                mediaType = normalizeTmdbPluginType(type),
++                source = "IMDb"
++            )
++        }
+         if (!videoId.canRunLocalPlugins()) return null
+ 
+         return PluginRequest(
+diff --git a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt b/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt
+index d8eca8c..bea6b8b 100644
+--- a/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt
++++ b/app/src/main/java/com/nuvio/tv/data/simkl/SimklApiMetadata.kt
+@@ -40,7 +40,7 @@ fun simklRequestHeaders(
+ }
+ 
+ fun defaultSimklApiConfiguration(): SimklApiConfiguration = SimklApiConfiguration(
+-    clientId = BuildConfig.SIMKL_CLIENT_ID,
++    clientId = com.nuvio.tv.LocalServiceSettings.simkl,
+     appName = BuildConfig.SIMKL_APP_NAME.ifBlank { "nuvio" },
+     appVersion = BuildConfig.VERSION_NAME.ifBlank { "dev" }
+ )
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
 index 9f1801f..f331a79 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
@@ -236,16 +599,18 @@ index 9f1801f..f331a79 100644
                      val nextDb = currentDb - 1
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
 new file mode 100644
-index 0000000..9b1ad3d
+index 0000000..ea618eb
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,132 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import com.nuvio.tv.ui.screens.player.audiosync.PlaybackPcmListener
 +import kotlin.math.abs
 +import kotlin.math.ln
 +import kotlin.math.sqrt
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.setValue
 +
 +/** Compares short-lived energy changes only. No samples are retained. */
 +internal class DubAlignment {
@@ -290,6 +655,8 @@ index 0000000..9b1ad3d
 +    private var previous: Int? = null
 +    private var lastCheck = 0L
 +    private var lastDiagnostic = ""
++    var status by androidx.compose.runtime.mutableStateOf("Ses örnekleri bekleniyor")
++        private set
 +    private fun report(value: String) {
 +        if (lastDiagnostic == value) return
 +        lastDiagnostic = value
@@ -304,6 +671,7 @@ index 0000000..9b1ad3d
 +        previous = null
 +        lastCheck = 0L
 +        lastDiagnostic = ""
++        status = if (enabled) "Ses örnekleri bekleniyor" else "Manuel senkron"
 +    }
 +
 +    /** A positive result means the matching event is later in the dub file. */
@@ -315,6 +683,7 @@ index 0000000..9b1ad3d
 +        val cursor = videoMs / 40
 +        val baseline = audioMs / 40 - cursor
 +        if (a.size < 135 || b.size < 135) {
++            status = "Ses örnekleri bekleniyor"
 +            report("Alignment: waiting for samples ref=${a.size} dub=${b.size}")
 +            return null
 +        }
@@ -345,27 +714,33 @@ index 0000000..9b1ad3d
 +        val alternative = scores.indices.filter { abs(it - best) > 2 }.maxOf { scores[it] }
 +        val shift = (best - limit) * 40
 +        if (maxOverlap < 135) {
++            status = "Ortak bölüm kısa · Yeni ölçüm bekleniyor"
 +            report("Alignment: insufficient overlap=$maxOverlap ref=${a.size} dub=${b.size}")
 +            previous = null
 +            return null
 +        }
 +        report("Alignment: candidate=$shift ms score=${(scores[best] * 100).toInt()} margin=${((scores[best] - alternative) * 100).toInt()} overlap=$maxOverlap")
 +        if (scores[best] < 0.44 || scores[best] - alternative < 0.12) {
++            status = "Güvenilir eşleşme bulunamadı"
 +            previous = null
 +            return null
 +        }
 +        val prior = previous
 +        previous = shift
++        status = when {
++            abs(shift) < 120 -> "Kalan fark: $shift ms"
++            else -> "Ölçülen fark: $shift ms · Doğrulanıyor"
++        }
 +        return if (prior != null && abs(prior - shift) <= 80 && abs(shift) >= 120) shift else null
 +    }
 +}
 +
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
 new file mode 100644
-index 0000000..1da49f2
+index 0000000..cc11e9a
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
-@@ -0,0 +1,670 @@
+@@ -0,0 +1,672 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import androidx.compose.runtime.getValue
@@ -420,8 +795,8 @@ index 0000000..1da49f2
 +        anchor != null -> "En az 1 dk sonra gecikmeyi düzeltip tekrar kaydet"
 +        fittedRatio != null -> "Hız: ${"%.5f".format(java.util.Locale.US, ratio)}×"
 +        controller.isUsingMpvEngine() && referenceFailed -> "Otomatik eşleşme yok · İki nokta seç"
-+        controller.isUsingMpvEngine() -> "Otomatik eşleşme · MPV"
-+        else -> "Otomatik eşleşme · İstersen iki nokta seç"
++        else -> "Otomatik senkron · ${alignment.status}" +
++            if (fittedOffset == 0.0) "" else "\nDüzeltme: ${fittedOffset.roundToLong()} ms"
 +    }
 +
 +    fun calibrate() {
@@ -674,14 +1049,16 @@ index 0000000..1da49f2
 +                    return@launch
 +                }
 +                val manager = controller.pluginManager
-+                val tmdb = controller.tmdbService.ensureTmdbId(id, type) ?: id
++                val tmdb = controller.tmdbService.ensureTmdbId(id, type)
++                    ?: if (id.startsWith("tt")) id.substringBefore(':') else id
++                val pluginType = if (type == "series" || type == "show") "tv" else type
 +                val providers = (source as Source.Repository).providers
 +                val slots = Semaphore(4)
 +                providers.forEach { scraper ->
 +                    launch {
 +                        val streams = slots.withPermit {
 +                            try {
-+                                manager.executeScraper(scraper, tmdb, type,
++                                manager.executeScraper(scraper, tmdb, pluginType,
 +                                    controller.currentSeason, controller.currentEpisode)
 +                            } catch (e: CancellationException) {
 +                                throw e
@@ -1037,10 +1414,18 @@ index 0000000..1da49f2
 +}
 +
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
-index 81f7ef5..40cf482 100644
+index 81f7ef5..eddea93 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/NuvioMpvSurfaceView.kt
-@@ -234,6 +234,9 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+@@ -211,6 +211,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+     private fun applyDefaultTrackSelectionForNewLoad() {
+         runCatching {
+             // Let mpv choose the default streams for every new media load.
++            mpv.setPropertyString("vid", "auto")
+             mpv.setPropertyString("aid", "auto")
+             mpv.setPropertyString("sid", "auto")
+             mpv.setPropertyBoolean("sub-visibility", !styledSubtitlesEnabled)
+@@ -234,6 +235,9 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
          return mpv.getPropertyBoolean("paused-for-cache") == true
      }
  
@@ -1050,7 +1435,7 @@ index 81f7ef5..40cf482 100644
      fun demuxerCacheDurationSec(): Double {
          if (!initialized) return 0.0
          return mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0
-@@ -344,6 +347,17 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
+@@ -344,6 +348,17 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
          mpv.setPropertyDouble("speed", speed.toDouble())
      }
  
@@ -1252,3 +1637,76 @@ index a27ec01..ba626ff 100644
          PcmDownmix.toMono(
              buffer = data,
              startByte = data.position(),
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt
+new file mode 100644
+index 0000000..dd9a826
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt
+@@ -0,0 +1,40 @@
++package com.nuvio.tv.ui.screens.settings
++
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.unit.dp
++import androidx.tv.material3.Text
++import com.nuvio.tv.LocalServiceSettings
++import com.nuvio.tv.ui.components.NuvioDialog
++import com.nuvio.tv.ui.screens.collection.NuvioTextField
++
++@Composable
++internal fun LocalServiceDialog(onDismiss: () -> Unit) {
++    var tmdb by remember { mutableStateOf(LocalServiceSettings.read("tmdb")) }
++    var simkl by remember { mutableStateOf(LocalServiceSettings.read("simkl")) }
++    var mdblist by remember { mutableStateOf(LocalServiceSettings.read("mdblist")) }
++    NuvioDialog(
++        onDismiss = onDismiss,
++        title = "Uygulama anahtarları",
++        subtitle = "Yalnızca bu cihazda saklanır. Kaydettikten sonra uygulamayı yeniden başlatın.",
++        width = 650.dp
++    ) {
++        Text("TMDB API anahtarı (v3)")
++        NuvioTextField(tmdb, { tmdb = it }, Modifier.fillMaxWidth())
++        Text("Simkl istemci kimliği")
++        NuvioTextField(simkl, { simkl = it }, Modifier.fillMaxWidth())
++        Text("MDBList istemci kimliği")
++        NuvioTextField(mdblist, { mdblist = it }, Modifier.fillMaxWidth())
++        SettingsActionRow("Kaydet", null, onClick = {
++            LocalServiceSettings.save("tmdb", tmdb)
++            LocalServiceSettings.save("simkl", simkl)
++            LocalServiceSettings.save("mdblist", mdblist)
++            onDismiss()
++        })
++    }
++}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt
+index 31b4a60..27ab80c 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TmdbSettingsScreen.kt
+@@ -54,6 +54,8 @@ fun TmdbSettingsContent(
+ ) {
+     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+     var showLanguageDialog by remember { mutableStateOf(false) }
++    var showServices by remember { mutableStateOf(false) }
++    if (showServices) LocalServiceDialog { showServices = false }
+ 
+     Column(
+         modifier = Modifier.fillMaxSize(),
+@@ -94,6 +96,13 @@ fun TmdbSettingsContent(
+                     )
+                 }
+ 
++                item(key = "local_services") {
++                    SettingsActionRow(
++                        title = "TMDB, Simkl ve MDBList",
++                        subtitle = "Bu cihazdaki uygulama anahtarları",
++                        onClick = { showServices = true }
++                    )
++                }
+                 item(key = "tmdb_modern_home_enabled") {
+                     SettingsToggleRow(
+                         title = stringResource(R.string.tmdb_modern_home_title),
