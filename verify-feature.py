@@ -3,8 +3,10 @@ from pathlib import Path
 
 main = Path("app/src/main/java/com/nuvio/tv/ui/screens/player")
 required = {
-    main / "ManualDub.kt": ("selectLanguage", "updateMpvReference", "alignment.estimate", "onVideoSeek",
+    main / "ManualDub.kt": ("selectLanguage", "updateReference", "alignment.estimate", "onVideoSeek",
                              "getInstalledAddons", "enabledScrapers", "calibrate", "DubFrameRate"),
+    main / "MpvObservedState.kt": ("MPV_FORMAT_NODE", "time-pos"),
+    main / "DubSyncDialog.kt": ("requestSync", "syncOptions"),
     main / "DubAlignment.kt": ("PlaybackPcmListener", "fun estimate", "previous"),
     main / "PlayerScreen.kt": ("dub.rows()", "dub.select(", "dub.externalFrameRate"),
     main / "PlayerRuntimeControllerInitialization.kt": ("dubAlignment.primary",),
