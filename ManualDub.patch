@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..80f9fa2 100644
+index 5987ec8..799f7d0 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -14,8 +14,8 @@ index 5987ec8..80f9fa2 100644
          targetSdk = 36
 -        versionCode = 1089
 -        versionName = "1.2.0-beta.10"
-+        versionCode = 1093
-+        versionName = "1.2.0-beta.10.4"
++        versionCode = 1094
++        versionName = "1.2.0-beta.10.5"
  
          buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
          buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
@@ -933,16 +933,17 @@ index 9f1801f..f331a79 100644
                      val nextDb = currentDb - 1
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
 new file mode 100644
-index 0000000..ea618eb
+index 0000000..5d63b2c
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,171 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import com.nuvio.tv.ui.screens.player.audiosync.PlaybackPcmListener
 +import kotlin.math.abs
 +import kotlin.math.ln
 +import kotlin.math.sqrt
++import kotlin.math.roundToInt
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.setValue
 +
@@ -959,10 +960,10 @@ index 0000000..ea618eb
 +        @Synchronized override fun onPlaybackPcm(mono: FloatArray, frames: Int, sampleRate: Int, mediaTimeUs: Long) {
 +            if (!enabled || sampleRate <= 0) return
 +            for (i in 0 until frames step 8) {
-+                val next = (mediaTimeUs + i * 1000000L / sampleRate) / 40000L
++                val next = (mediaTimeUs + i * 1000000L / sampleRate) / 10000L
 +                if (next != bucket) {
 +                    if (samples > 0) history[bucket] = ln(0.000001 + power / samples)
-+                    if (abs(next - bucket) > 3) history.clear()
++                    if (abs(next - bucket) > 12) history.clear()
 +                    bucket = next
 +                    power = 0.0
 +                    samples = 0
@@ -970,10 +971,21 @@ index 0000000..ea618eb
 +                power += (mono[i] * mono[i]).toDouble()
 +                samples++
 +            }
-+            if (history.size > 500) history.keys.removeAll { it < bucket - 420 }
++            if (history.size > 2000) history.keys.removeAll { it < bucket - 1680 }
 +        }
 +
-+        @Synchronized fun snapshot() = history.toMap()
++        @Synchronized fun snapshot(): Map<Long, Double> {
++            // A rolling 40 ms envelope keeps the original energy window but allows
++            // a 10 ms phase difference between independently started decoders.
++            val result = HashMap<Long, Double>(history.size)
++            for ((time, value) in history) {
++                val b = history[time - 1] ?: continue
++                val c = history[time - 2] ?: continue
++                val d = history[time - 3] ?: continue
++                result[time] = (value + b + c + d) / 4
++            }
++            return result
++        }
 +        @Synchronized fun clear() {
 +            history.clear()
 +            samples = 0
@@ -987,6 +999,9 @@ index 0000000..ea618eb
 +    val primary: PlaybackPcmListener get() = reference
 +    val secondary: PlaybackPcmListener get() = dub
 +    private var previous: Int? = null
++    private var previousAt = 0L
++    var confirmed: Int? = null
++        private set
 +    private var lastCheck = 0L
 +    private var lastDiagnostic = ""
 +    var status by androidx.compose.runtime.mutableStateOf("Ses örnekleri bekleniyor")
@@ -1003,50 +1018,73 @@ index 0000000..ea618eb
 +        reference.clear()
 +        dub.clear()
 +        previous = null
++        previousAt = 0L
++        confirmed = null
 +        lastCheck = 0L
 +        lastDiagnostic = ""
 +        status = if (enabled) "Ses örnekleri bekleniyor" else "Manuel senkron"
 +    }
 +
 +    /** A positive result means the matching event is later in the dub file. */
-+    fun estimate(now: Long, videoMs: Long, audioMs: Long): Int? {
++    fun estimate(now: Long, videoMs: Long, audioMs: Long, rate: Double = 1.0): Int? {
++        confirmed = null
 +        if (!reference.enabled || now - lastCheck < 3500) return null
 +        lastCheck = now
 +        val a = reference.snapshot()
 +        val b = dub.snapshot()
-+        val cursor = videoMs / 40
-+        val baseline = audioMs / 40 - cursor
-+        if (a.size < 135 || b.size < 135) {
++        val cursor = videoMs / 10
++        val baseline = audioMs / 10 - cursor
++        if (a.size < 540 || b.size < 540) {
 +            status = "Ses örnekleri bekleniyor"
 +            report("Alignment: waiting for samples ref=${a.size} dub=${b.size}")
 +            return null
 +        }
-+        val limit = 150
++        val limit = 600
 +        val scores = DoubleArray(2 * limit + 1)
 +        var maxOverlap = 0
-+        for (shift in -limit..limit) {
-+            var dot = 0.0
-+            var aa = 0.0
-+            var bb = 0.0
-+            var count = 0
-+            for (i in 1..250) {
-+                val x = cursor - i
-+                val y = x + baseline + shift
-+                val first = a[x] ?: continue
-+                val second = b[y] ?: continue
-+                val u = (first - (a[x - 3] ?: continue)).coerceIn(-2.0, 2.0)
-+                val v = (second - (b[y - 3] ?: continue)).coerceIn(-2.0, 2.0)
-+                dot += u * v
-+                aa += u * u
-+                bb += v * v
-+                count++
++        val referenceChanges = DoubleArray(300) { index ->
++            val x = cursor - (index + 1) * 4
++            val first = a[x] ?: return@DoubleArray Double.NaN
++            val earlier = a[x - 12] ?: return@DoubleArray Double.NaN
++            (first - earlier).coerceIn(-2.0, 2.0)
++        }
++        val dubChanges = DoubleArray(2 * limit + 1300) { index ->
++            val y = cursor + baseline + index - limit - 1300
++            val second = b[y] ?: return@DoubleArray Double.NaN
++            val earlier = b[y - 12] ?: return@DoubleArray Double.NaN
++            (second - earlier).coerceIn(-2.0, 2.0)
++        }
++        fun compare(speed: Double) {
++            val offsets = IntArray(300) { ((it + 1) * 4 * speed).roundToInt() }
++            for (shift in -limit..limit) {
++                var dot = 0.0
++                var aa = 0.0
++                var bb = 0.0
++                var count = 0
++                for (i in 1..300) {
++                    val u = referenceChanges[i - 1]
++                    val v = dubChanges[limit + shift + 1300 - offsets[i - 1]]
++                    if (u.isNaN() || v.isNaN()) continue
++                    dot += u * v
++                    aa += u * u
++                    bb += v * v
++                    count++
++                }
++                maxOverlap = maxOf(maxOverlap, count)
++                if (count >= 135 && aa > 6 && bb > 6) {
++                    scores[shift + limit] = maxOf(scores[shift + limit], dot / sqrt(aa * bb))
++                }
 +            }
-+            maxOverlap = maxOf(maxOverlap, count)
-+            if (count >= 135 && aa > 6 && bb > 6) scores[shift + limit] = dot / sqrt(aa * bb)
++        }
++        compare(rate)
++        if (scores.max() < 0.55) {
++            for (speed in listOf(0.996, 1.004, 0.999, 1.001, 0.96, 1.0 / 0.96)) {
++                if (abs(speed - rate) > 0.0002) compare(speed)
++            }
 +        }
 +        val best = scores.indices.maxByOrNull { scores[it] } ?: return null
-+        val alternative = scores.indices.filter { abs(it - best) > 2 }.maxOf { scores[it] }
-+        val shift = (best - limit) * 40
++        val alternative = scores.indices.filter { abs(it - best) > 8 }.maxOf { scores[it] }
++        val shift = (best - limit) * 10
 +        if (maxOverlap < 135) {
 +            status = "Ortak bölüm kısa · Yeni ölçüm bekleniyor"
 +            report("Alignment: insufficient overlap=$maxOverlap ref=${a.size} dub=${b.size}")
@@ -1056,25 +1094,85 @@ index 0000000..ea618eb
 +        report("Alignment: candidate=$shift ms score=${(scores[best] * 100).toInt()} margin=${((scores[best] - alternative) * 100).toInt()} overlap=$maxOverlap")
 +        if (scores[best] < 0.44 || scores[best] - alternative < 0.12) {
 +            status = "Güvenilir eşleşme bulunamadı"
-+            previous = null
 +            return null
 +        }
-+        val prior = previous
++        val prior = previous?.takeIf { now - previousAt <= 20_000L }
 +        previous = shift
++        previousAt = now
++        if (prior != null && abs(prior - shift) <= 80) confirmed = shift
 +        status = when {
 +            abs(shift) < 120 -> "Kalan fark: $shift ms"
 +            else -> "Ölçülen fark: $shift ms · Doğrulanıyor"
 +        }
-+        return if (prior != null && abs(prior - shift) <= 80 && abs(shift) >= 120) shift else null
++        return confirmed?.takeIf { abs(it) >= 120 }
 +    }
 +}
 +
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubRateTracker.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubRateTracker.kt
+new file mode 100644
+index 0000000..5aa7318
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubRateTracker.kt
+@@ -0,0 +1,53 @@
++package com.nuvio.tv.ui.screens.player
++
++import kotlin.math.abs
++
++/** Each point is a confirmed content match, independent of the current audio player's clock. */
++internal class DubRateTracker {
++    private data class Point(val video: Long, val audio: Long)
++    private var first: Point? = null
++    private var middle: Point? = null
++
++    fun reset() {
++        first = null
++        middle = null
++    }
++
++    fun observe(video: Long, audio: Long, currentRate: Double): Double? {
++        val point = Point(video, audio)
++        val start = first
++        if (start == null || video < start.video) {
++            reset()
++            first = point
++            return null
++        }
++        val elapsed = video - start.video
++        if (elapsed < 15_000L) return null
++        val slope = (audio - start.audio).toDouble() / elapsed
++        if (slope !in 0.95..1.05) {
++            first = point
++            middle = null
++            return null
++        }
++        val previous = middle
++        if (previous == null) {
++            middle = point
++            return null
++        }
++        if (video - previous.video < 15_000L || elapsed < 45_000L) return null
++        val predicted = start.audio + (previous.video - start.video) * slope
++        if (abs(predicted - previous.audio) > 100.0) {
++            first = previous
++            middle = point
++            return null
++        }
++        val change = abs(slope - currentRate)
++        if (change * elapsed < 160.0 || change < 0.00035) return null
++        val known = DubFrameRate.entries.minBy { abs(it.ratio - slope) }
++        val rate = if (abs(known.ratio - slope) * elapsed <= 100.0) known.ratio else slope
++        if (rate == currentRate) return null
++        first = point
++        middle = null
++        return rate
++    }
++}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
 new file mode 100644
-index 0000000..ea28436
+index 0000000..47ddb04
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,54 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import androidx.compose.runtime.Composable
@@ -1085,6 +1183,7 @@ index 0000000..ea28436
 +import androidx.compose.ui.focus.focusRequester
 +import androidx.compose.ui.unit.dp
 +import com.nuvio.tv.ui.components.NuvioDialog
++import com.nuvio.tv.ui.screens.settings.SettingsActionRow
 +import com.nuvio.tv.ui.screens.settings.SettingsToggleRow
 +
 +@Composable
@@ -1096,14 +1195,22 @@ index 0000000..ea28436
 +        subtitle = dub.syncInfo,
 +        onDismiss = onDismiss,
 +        width = 570.dp,
-+        contentSpacing = 8.dp
++        contentSpacing = 6.dp,
++        contentPadding = 16.dp
 +    ) {
++        SettingsActionRow(
++            title = "Şimdi senkronla",
++            subtitle = "Harici sesi yeniden ölç · 60 saniye",
++            enabled = dub.canRequestSync,
++            onClick = dub::requestSync,
++            modifier = Modifier.focusRequester(first)
++        )
 +        SettingsToggleRow(
 +            title = "Film ve bölüm başı senkronu",
 +            subtitle = "Dublajı seçtikten sonra ilk 60 saniye",
 +            checked = options.opening,
 +            onToggle = { dub.updateSyncOptions(options.copy(opening = !options.opening)) },
-+            modifier = Modifier.focusRequester(first)
++            modifier = if (dub.canRequestSync) Modifier else Modifier.focusRequester(first)
 +        )
 +        SettingsToggleRow(
 +            title = "Her 10 dakikada bir doğrula",
@@ -1122,10 +1229,10 @@ index 0000000..ea28436
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt
 new file mode 100644
-index 0000000..9894f52
+index 0000000..0689071
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,48 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +internal data class DubSyncOptions(
@@ -1139,12 +1246,14 @@ index 0000000..9894f52
 +    private var lastTick: Long? = null
 +    private var playedMs = 0L
 +    private var verifyUntil = 0L
++    private var requestedUntil = 0L
 +    private var wasPlaying = false
 +
 +    fun restart() {
 +        lastTick = null
 +        playedMs = 0L
 +        verifyUntil = 0L
++        requestedUntil = 0L
 +        wasPlaying = false
 +    }
 +
@@ -1152,12 +1261,16 @@ index 0000000..9894f52
 +        verifyUntil = playedMs + WINDOW_MS
 +    }
 +
++    fun requestNow() {
++        requestedUntil = playedMs + WINDOW_MS
++    }
++
 +    fun tick(now: Long, playing: Boolean, options: DubSyncOptions): Boolean {
 +        val elapsed = lastTick?.let { (now - it).coerceIn(0L, 1_000L) } ?: 0L
 +        lastTick = now
 +        if (playing && wasPlaying) playedMs += elapsed
 +        wasPlaying = playing
-+        return options.continuous ||
++        return playedMs < requestedUntil || options.continuous ||
 +            (options.opening && playedMs < WINDOW_MS) ||
 +            (options.periodic && playedMs >= PERIOD_MS && playedMs % PERIOD_MS < WINDOW_MS) ||
 +            (playedMs < verifyUntil && (options.opening || options.periodic))
@@ -1170,10 +1283,10 @@ index 0000000..9894f52
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
 new file mode 100644
-index 0000000..b94e92a
+index 0000000..3ed598f
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
-@@ -0,0 +1,715 @@
+@@ -0,0 +1,764 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import androidx.compose.runtime.getValue
@@ -1216,6 +1329,10 @@ index 0000000..b94e92a
 +internal class ManualDub(private val controller: PlayerRuntimeController) {
 +    internal val alignment = DubAlignment()
 +    private val schedule = DubSyncSchedule()
++    private val rateTracker = DubRateTracker()
++    private var autoRate by mutableStateOf(1.0)
++    private var referenceRetry = false
++    private var verifiedReference = false
 +    private val preferences = controller.context.getSharedPreferences("dub_sync", android.content.Context.MODE_PRIVATE)
 +    var syncOptions by mutableStateOf(
 +        DubSyncOptions(
@@ -1229,6 +1346,16 @@ index 0000000..b94e92a
 +    private var lastCorrection by mutableStateOf<Int?>(null)
 +    private val canAnalyze get() = active != null && anchor == null && fittedRatio == null &&
 +        frameRate == DubFrameRate.NORMAL && delayMs == 0
++    val canRequestSync get() = canAnalyze
++
++    fun requestSync() {
++        if (!canAnalyze) return
++        referenceFailed = false
++        setSyncWindow(false)
++        schedule.requestNow()
++        setSyncWindow(true)
++        android.util.Log.i("ManualDub", "Sync requested")
++    }
 +
 +    val syncInfo: String get() = when {
 +        active == null -> "Ses menüsünden harici bir dublaj seçin."
@@ -1237,7 +1364,8 @@ index 0000000..b94e92a
 +        analyzing -> alignment.status
 +        syncOptions.opening || syncOptions.periodic || syncOptions.continuous -> "Kontrol bekleniyor"
 +        else -> "Otomatik takip kapalı"
-+    } + (lastCorrection?.let { " · Son düzeltme: $it ms" } ?: "")
++    } + (lastCorrection?.let { " · Son düzeltme: $it ms" } ?: "") +
++        if (autoRate == 1.0) "" else " · Ses hızı: %.5f×".format(java.util.Locale.US, autoRate)
 +
 +    fun updateSyncOptions(options: DubSyncOptions) {
 +        syncOptions = options
@@ -1249,6 +1377,8 @@ index 0000000..b94e92a
 +    private fun setSyncWindow(enabled: Boolean) {
 +        if (enabled == analyzing) return
 +        analyzing = enabled
++        referenceRetry = false
++        verifiedReference = false
 +        alignment.reset(enabled)
 +        if (!enabled) releaseReference()
 +        nextReference = 0L
@@ -1257,7 +1387,7 @@ index 0000000..b94e92a
 +    private var anchor by mutableStateOf<Pair<Long, Long>?>(null)
 +    private var fittedRatio by mutableStateOf<Double?>(null)
 +    private var fittedOffset = 0.0
-+    private val ratio get() = fittedRatio ?: frameRate.ratio
++    private val ratio get() = fittedRatio ?: (frameRate.ratio * autoRate)
 +    val calibrationLabel: String get() = when {
 +        anchor != null -> "2. noktayı kaydet"
 +        fittedRatio != null -> "Yeni eşleştirme"
@@ -1292,6 +1422,7 @@ index 0000000..b94e92a
 +    }
 +
 +    fun resetCalibration() {
++        resetRate()
 +        anchor = null
 +        fittedRatio = null
 +        fittedOffset = 0.0
@@ -1399,6 +1530,7 @@ index 0000000..b94e92a
 +
 +    fun changeFrameRate(value: DubFrameRate) {
 +        if (active == null || frameRate == value) return
++        resetRate()
 +        frameRate = value
 +        fittedRatio = null
 +        fittedOffset = 0.0
@@ -1410,6 +1542,8 @@ index 0000000..b94e92a
 +        val player = auxiliary ?: return
 +        if (waitingForLanguage) return
 +        setSyncWindow(false)
++        rateTracker.reset()
++        if (canAnalyze) referenceFailed = false
 +        if (canAnalyze) schedule.verify()
 +        player.pause()
 +        pendingSeekAt = android.os.SystemClock.elapsedRealtime()
@@ -1418,6 +1552,11 @@ index 0000000..b94e92a
 +
 +    private fun targetPosition(): Long =
 +        ((controller.currentPlaybackPositionMs() ?: 0L) * ratio + fittedOffset).roundToLong() - delayMs
++
++    private fun resetRate() {
++        autoRate = 1.0
++        rateTracker.reset()
++    }
 +
 +    val externalDelay: Int? get() = if (active != null) delayMs else null
 +
@@ -1475,6 +1614,7 @@ index 0000000..b94e92a
 +        if (choice == index && active != null) return
 +        if (choice != index) {
 +            schedule.restart()
++            resetRate()
 +            lastCorrection = null
 +        }
 +        choice = index
@@ -1601,7 +1741,13 @@ index 0000000..b94e92a
 +        }
 +        val current = referencePlayer
 +        if (current != null) {
-+            if (now - referenceStart > 60000 || current.playbackState == Player.STATE_ENDED) {
++            if (!referenceRetry && !verifiedReference && now - referenceStart >= 20_000L) {
++                // Start a fresh reference at the current position without interrupting the video.
++                referenceRetry = true
++                releaseReference()
++                alignment.reset(true)
++                android.util.Log.i("ManualDub", "MPV reference retry")
++            } else if (now - referenceStart > 60000 || current.playbackState == Player.STATE_ENDED) {
 +                releaseReference()
 +                nextReference = now + 15000
 +            } else {
@@ -1800,12 +1946,27 @@ index 0000000..b94e92a
 +                        setSyncWindow(window && canAnalyze && !referenceFailed)
 +                        if (mpv != null && analyzing) updateMpvReference(now, playing, videoPosition, speed.speed)
 +                        if (analyzing && playing && (main != null || referencePlayer?.isPlaying == true)) {
-+                            val shift = alignment.estimate(now, videoPosition, player.currentPosition)
++                            var shift = alignment.estimate(now, videoPosition, target, autoRate)
++                            val confirmed = alignment.confirmed
++                            if (confirmed != null) {
++                                verifiedReference = true
++                                val rate = rateTracker.observe(videoPosition, target + confirmed, autoRate)
++                                if (rate != null) {
++                                    fittedOffset += videoPosition * (autoRate - rate)
++                                    autoRate = rate
++                                    if (abs(confirmed) >= 40) shift = confirmed
++                                    android.util.Log.i("ManualDub", "Automatic FPS: $rate")
++                                }
++                            }
 +                            if (shift != null) {
 +                                fittedOffset += shift
 +                                lastCorrection = shift
 +                                android.util.Log.i("ManualDub", "Automatic alignment: $shift ms")
-+                                onVideoSeek()
++                                setSyncWindow(false)
++                                schedule.verify()
++                                player.pause()
++                                pendingSeekAt = now
++                                lastSeekTarget = null
 +                                continue
 +                            }
 +                        }
@@ -1854,6 +2015,7 @@ index 0000000..b94e92a
 +        nextReference = 0L
 +        setSyncWindow(false)
 +        schedule.restart()
++        resetRate()
 +        lastCorrection = null
 +        anchor = null
 +        fittedRatio = null
