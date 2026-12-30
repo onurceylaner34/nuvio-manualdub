@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..35b1f8c 100644
+index 5987ec8..b7fc167 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -14,8 +14,8 @@ index 5987ec8..35b1f8c 100644
          targetSdk = 36
 -        versionCode = 1089
 -        versionName = "1.2.0-beta.10"
-+        versionCode = 1095
-+        versionName = "1.2.0-beta.10.6"
++        versionCode = 1097
++        versionName = "1.2.0-beta.10.8"
  
          buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
          buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
@@ -408,6 +408,38 @@ index 6440a10..f90e240 100644
          } catch (e: CancellationException) { throw e }
          catch (_: Exception) { null }
          val original = (movie?.originalTitle ?: details?.originalTitle ?: details?.originalName)
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt b/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt
+index fd7ebe2..bb5964f 100644
+--- a/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt
+@@ -155,8 +155,11 @@ class ContinueWatchingEnrichmentCache @Inject constructor(
+                 return cached.value
+             }
+             val parsed: List<CachedNextUpItem> =
+-                gson.fromJson(file.readText(), object : TypeToken<List<CachedNextUpItem>>() {}.type)
+-                    ?: emptyList()
++                gson.fromJson<List<CachedNextUpItem?>>(file.readText(), object : TypeToken<List<CachedNextUpItem>>() {}.type)
++                    .orEmpty().filterNotNull().filter {
++                        !it.contentId.isNullOrBlank() && !it.contentType.isNullOrBlank() &&
++                            !it.videoId.isNullOrBlank() && !it.name.isNullOrBlank()
++                    }
+             nextUpMemoryCache = CachedSnapshot(profileId, lastModified, length, parsed)
+             parsed
+         } catch (e: Exception) {
+@@ -230,8 +233,11 @@ class ContinueWatchingEnrichmentCache @Inject constructor(
+                 return cached.value
+             }
+             val parsed: List<CachedInProgressItem> =
+-                gson.fromJson(file.readText(), object : TypeToken<List<CachedInProgressItem>>() {}.type)
+-                    ?: emptyList()
++                gson.fromJson<List<CachedInProgressItem?>>(file.readText(), object : TypeToken<List<CachedInProgressItem>>() {}.type)
++                    .orEmpty().filterNotNull().filter {
++                        !it.contentId.isNullOrBlank() && !it.contentType.isNullOrBlank() &&
++                            !it.videoId.isNullOrBlank() && !it.name.isNullOrBlank()
++                    }
+             inProgressMemoryCache = CachedSnapshot(profileId, lastModified, length, parsed)
+             parsed
+         } catch (e: Exception) {
 diff --git a/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt b/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
 index 08cf963..cfc918c 100644
 --- a/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
@@ -933,10 +965,10 @@ index 9f1801f..f331a79 100644
                      val nextDb = currentDb - 1
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
 new file mode 100644
-index 0000000..9e1435e
+index 0000000..23c7fa3
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,192 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import com.nuvio.tv.ui.screens.player.audiosync.PlaybackPcmListener
@@ -949,8 +981,14 @@ index 0000000..9e1435e
 +
 +/** Compares short-lived energy changes only. No samples are retained. */
 +internal class DubAlignment {
-+    private class Energy : PlaybackPcmListener {
++    @Volatile var speech: DubSpeechTracker? = null
++    private inner class Energy(private val primaryTrack: Boolean) : PlaybackPcmListener {
++        override fun wantsDialoguePcm() = enabled && speech != null
++        override fun onDialoguePcm(mono: FloatArray, frames: Int, sampleRate: Int, mediaTimeUs: Long) {
++            speech?.offer(primaryTrack, mono, frames, sampleRate, mediaTimeUs)
++        }
 +        private val history = mutableMapOf<Long, Double>()
++        private val wide = DubHistory()
 +        private var bucket = -1L
 +        private var power = 0.0
 +        private var samples = 0
@@ -962,7 +1000,11 @@ index 0000000..9e1435e
 +            for (i in 0 until frames step 8) {
 +                val next = (mediaTimeUs + i * 1000000L / sampleRate) / 10000L
 +                if (next != bucket) {
-+                    if (samples > 0) history[bucket] = ln(0.000001 + power / samples)
++                    if (samples > 0) {
++                        val energy = ln(0.000001 + power / samples)
++                        history[bucket] = energy
++                        wide.add(bucket, energy)
++                    }
 +                    if (abs(next - bucket) > 12) history.clear()
 +                    bucket = next
 +                    power = 0.0
@@ -986,8 +1028,10 @@ index 0000000..9e1435e
 +            }
 +            return result
 +        }
-+        @Synchronized fun clear() {
++        @Synchronized fun wideSnapshot(endMs: Long) = wide.snapshot(endMs)
++        @Synchronized fun clear(keepWide: Boolean) {
 +            history.clear()
++            if (!keepWide) wide.clear()
 +            samples = 0
 +            power = 0.0
 +            bucket = -1L
@@ -995,8 +1039,8 @@ index 0000000..9e1435e
 +        @Synchronized fun hasSamples(): Boolean = history.isNotEmpty()
 +    }
 +
-+    private val reference = Energy()
-+    private val dub = Energy()
++    private val reference = Energy(true)
++    private val dub = Energy(false)
 +    val primary: PlaybackPcmListener get() = reference
 +    val hasReference get() = reference.hasSamples()
 +    val secondary: PlaybackPcmListener get() = dub
@@ -1014,17 +1058,24 @@ index 0000000..9e1435e
 +        android.util.Log.i("ManualDub", value)
 +    }
 +
-+    fun reset(enabled: Boolean) {
++    fun reset(enabled: Boolean, keepWide: Boolean = false) {
 +        reference.enabled = enabled
 +        dub.enabled = enabled
-+        reference.clear()
-+        dub.clear()
++        reference.clear(keepWide)
++        dub.clear(keepWide)
 +        previous = null
 +        previousAt = 0L
 +        confirmed = null
 +        lastCheck = 0L
 +        lastDiagnostic = ""
 +        status = if (enabled) "Ses örnekleri bekleniyor" else "Manuel senkron"
++    }
++
++    fun wideSnapshot(videoMs: Long, audioMs: Long): Pair<FloatArray, FloatArray> =
++        reference.wideSnapshot(videoMs) to dub.wideSnapshot(audioMs)
++
++    fun reportWideSearch() {
++        status = "Uzun intro veya kurgu farkı aranıyor · ±90 sn"
 +    }
 +
 +    /** A positive result means the matching event is later in the dub file. */
@@ -1112,13 +1163,21 @@ index 0000000..9e1435e
 +
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubRateTracker.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubRateTracker.kt
 new file mode 100644
-index 0000000..5aa7318
+index 0000000..dd6a052
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubRateTracker.kt
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,61 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import kotlin.math.abs
++
++/** Correct small clock errors without changing volume or pitch. */
++internal fun dubClockMultiplier(driftMs: Long): Float {
++    if (abs(driftMs) <= 40L) return 1f
++    val step = ((abs(driftMs) - 40L) / 20L + 1L).coerceAtMost(5L)
++    val change = step * 0.005f
++    return if (driftMs > 0L) 1f - change else 1f + change
++}
 +
 +/** Each point is a confirmed content match, independent of the current audio player's clock. */
 +internal class DubRateTracker {
@@ -1169,9 +1228,115 @@ index 0000000..5aa7318
 +        return rate
 +    }
 +}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSpeechTracker.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSpeechTracker.kt
+new file mode 100644
+index 0000000..cb25dc0
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSpeechTracker.kt
+@@ -0,0 +1,100 @@
++package com.nuvio.tv.ui.screens.player
++
++import android.content.Context
++import com.nuvio.tv.ui.screens.player.audiosync.AudioSubtitleSyncController
++import com.nuvio.tv.ui.screens.player.audiosync.SileroVad
++import com.nuvio.tv.ui.screens.player.audiosync.SpeechAnalyzer
++import com.nuvio.tv.ui.screens.player.audiosync.SpeechTimeline
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.launch
++import kotlin.math.abs
++import kotlin.math.min
++import kotlin.math.sqrt
++
++/** Keep model inference off the decoder threads. Only bounded, transient PCM is queued. */
++internal class DubSpeechTracker(context: Context, scope: CoroutineScope) {
++    private data class Block(val primary: Boolean, val pcm: FloatArray, val rate: Int, val time: Long)
++    private val input = Channel<Block>(64)
++    private val reference = SpeechTimeline()
++    private val dub = SpeechTimeline()
++    private val worker = scope.launch(Dispatchers.Default) {
++        val weights = try {
++            AudioSubtitleSyncController.loadWeights(context)
++        } catch (error: Exception) {
++            android.util.Log.w("ManualDub", "Local speech model unavailable", error)
++            input.cancel()
++            return@launch
++        }
++        val main = SpeechAnalyzer(SileroVad(weights), reference)
++        val external = SpeechAnalyzer(SileroVad(weights), dub)
++        android.util.Log.i("ManualDub", "Local speech tracking started")
++        for (block in input) {
++            val analyzer = if (block.primary) main else external
++            analyzer.accept(block.pcm, block.pcm.size, block.rate, block.time)
++        }
++    }
++
++    fun offer(primary: Boolean, samples: FloatArray, count: Int, rate: Int, time: Long) {
++        if (worker.isActive && count in 1..65536) {
++            input.trySend(Block(primary, samples.copyOf(count), rate, time))
++        }
++    }
++
++    fun stop() {
++        input.cancel()
++        worker.cancel()
++    }
++
++    fun estimate(videoMs: Long, audioMs: Long): Int? {
++        val end = SpeechTimeline.frameForTimeUs(videoMs * 1000)
++        val target = SpeechTimeline.frameForTimeUs(audioMs * 1000)
++        val a = reference.snapshot(end - 2 * WINDOW, end)
++        val b = dub.snapshot(target - 2 * WINDOW - LIMIT, target + LIMIT)
++        return match(a, b)
++    }
++
++    companion object {
++        private const val WINDOW = 320
++        private const val LIMIT = 187
++
++        /** Two separate dialogue sequences must agree. Never infer a shift from silence. */
++        fun match(a: FloatArray, b: FloatArray): Int? {
++            val scores = DoubleArray(2 * LIMIT + 1)
++            for (i in scores.indices) {
++                val recent = correlation(a, b, WINDOW, i + WINDOW)
++                if (recent >= 0.78) scores[i] = min(recent, correlation(a, b, 0, i))
++            }
++            val best = scores.indices.maxByOrNull { scores[it] } ?: return null
++            if (scores[best] < 0.78) return null
++            if (scores.indices.any { abs(it - best) > 4 && scores[it] >= scores[best] - 0.13 }) return null
++            return (best - LIMIT) * 32
++        }
++
++        private fun correlation(a: FloatArray, b: FloatArray, start: Int, offset: Int): Double {
++            var n = 0
++            var x = 0.0
++            var y = 0.0
++            var xx = 0.0
++            var yy = 0.0
++            var xy = 0.0
++            for (i in 0 until WINDOW) {
++                val u = a[start + i].toDouble()
++                val v = b[offset + i].toDouble()
++                if (!u.isFinite() || !v.isFinite()) continue
++                n++
++                x += u
++                y += v
++                xx += u * u
++                yy += v * v
++                xy += u * v
++            }
++            if (n < 240) return 0.0
++            val va = xx - x * x / n
++            val vb = yy - y * y / n
++            if (va < 12 || vb < 12) return 0.0
++            return (xy - x * y / n) / sqrt(va * vb)
++        }
++    }
++}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
 new file mode 100644
-index 0000000..1b2615b
+index 0000000..38a1f29
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncDialog.kt
 @@ -0,0 +1,54 @@
@@ -1202,7 +1367,7 @@ index 0000000..1b2615b
 +    ) {
 +        SettingsActionRow(
 +            title = "Şimdi senkronla",
-+            subtitle = "Harici sesi yeniden ölç · 60 saniye",
++            subtitle = "Uzun intro ve kurgu farklarını da ara · ±90 sn",
 +            enabled = dub.canRequestSync,
 +            onClick = dub::requestSync,
 +            modifier = if (dub.canRequestSync) Modifier.focusRequester(first) else Modifier
@@ -1231,10 +1396,10 @@ index 0000000..1b2615b
 +}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt
 new file mode 100644
-index 0000000..0689071
+index 0000000..94c1944
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubSyncSchedule.kt
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,58 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +internal data class DubSyncOptions(
@@ -1249,6 +1414,7 @@ index 0000000..0689071
 +    private var playedMs = 0L
 +    private var verifyUntil = 0L
 +    private var requestedUntil = 0L
++    private var extendedUntil = 0L
 +    private var wasPlaying = false
 +
 +    fun restart() {
@@ -1256,6 +1422,7 @@ index 0000000..0689071
 +        playedMs = 0L
 +        verifyUntil = 0L
 +        requestedUntil = 0L
++        extendedUntil = 0L
 +        wasPlaying = false
 +    }
 +
@@ -1267,12 +1434,20 @@ index 0000000..0689071
 +        requestedUntil = playedMs + WINDOW_MS
 +    }
 +
++    fun extendSearch() {
++        extendedUntil = playedMs + 95_000L
++    }
++
++    fun finishSearch() {
++        extendedUntil = 0L
++    }
++
 +    fun tick(now: Long, playing: Boolean, options: DubSyncOptions): Boolean {
 +        val elapsed = lastTick?.let { (now - it).coerceIn(0L, 1_000L) } ?: 0L
 +        lastTick = now
 +        if (playing && wasPlaying) playedMs += elapsed
 +        wasPlaying = playing
-+        return playedMs < requestedUntil || options.continuous ||
++        return playedMs < requestedUntil || playedMs < extendedUntil || options.continuous ||
 +            (options.opening && playedMs < WINDOW_MS) ||
 +            (options.periodic && playedMs >= PERIOD_MS && playedMs % PERIOD_MS < WINDOW_MS) ||
 +            (playedMs < verifyUntil && (options.opening || options.periodic))
@@ -1283,12 +1458,123 @@ index 0000000..0689071
 +        const val PERIOD_MS = 600_000L
 +    }
 +}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubWideMatcher.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubWideMatcher.kt
+new file mode 100644
+index 0000000..6c45919
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubWideMatcher.kt
+@@ -0,0 +1,105 @@
++package com.nuvio.tv.ui.screens.player
++
++import kotlin.math.abs
++import kotlin.math.min
++import kotlin.math.sqrt
++
++/** A bounded history of energy changes, never raw audio. Each slot advances by 10 ms. */
++internal class DubHistory {
++    private val positions = LongArray(CAPACITY) { Long.MIN_VALUE }
++    private val changes = FloatArray(CAPACITY)
++    private val recent = DoubleArray(8)
++    private var previousSlot = Long.MIN_VALUE
++    private var count = 0
++
++    fun add(bucket: Long, energy: Double) {
++        if (bucket < 0) return
++        if (bucket != previousSlot + 1) count = 0
++        previousSlot = bucket
++        recent[(bucket % 8).toInt()] = energy
++        if (count < 8) count++
++        if (count == 8) {
++            var difference = 0.0
++            for (i in 0..3) {
++                difference += recent[((bucket - i) % 8).toInt()] - recent[((bucket - i - 4) % 8).toInt()]
++            }
++            val index = (bucket % CAPACITY).toInt()
++            positions[index] = bucket
++            changes[index] = (difference / 4).coerceIn(-2.0, 2.0).toFloat()
++        }
++    }
++
++    fun clear() {
++        positions.fill(Long.MIN_VALUE)
++        previousSlot = Long.MIN_VALUE
++        count = 0
++    }
++
++    fun snapshot(endMs: Long): FloatArray {
++        val end = endMs / STEP_MS
++        return FloatArray(CAPACITY) { i ->
++            val slot = end - i - 1
++            if (slot < 0) Float.NaN else {
++                val index = (slot % CAPACITY).toInt()
++                if (positions[index] == slot) changes[index] else Float.NaN
++            }
++        }
++    }
++
++    companion object {
++        const val STEP_MS = 10
++        const val MAX_SHIFT = 90_000 / STEP_MS
++        const val CAPACITY = MAX_SHIFT + 1440
++    }
++}
++
++/** A cut is accepted only if two disjoint portions identify the same unique offset. */
++internal object DubWideMatcher {
++    private const val WINDOW = 140
++    private const val STRIDE = 4
++    private const val SECOND_START = 640
++    private const val MIN_OVERLAP = 115
++
++    fun match(reference: FloatArray, dub: FloatArray): Int? {
++        val limit = DubHistory.MAX_SHIFT
++        val scores = FloatArray(2 * limit + 1)
++        var best = 0
++        var bestScore = 0f
++        for (lag in -limit..limit) {
++            if (abs(lag) <= 6000 / DubHistory.STEP_MS) continue
++            val refStart = lag.coerceAtLeast(0)
++            val dubStart = (-lag).coerceAtLeast(0)
++            val recent = score(reference, dub, refStart, dubStart)
++            if (recent < 0.54f) continue
++            val earlier = score(reference, dub, refStart + SECOND_START, dubStart + SECOND_START)
++            val confidence = min(recent, earlier)
++            scores[lag + limit] = confidence
++            if (confidence > bestScore) {
++                bestScore = confidence
++                best = lag
++            }
++        }
++        if (bestScore < 0.54f) return null
++        for (index in scores.indices) {
++            if (abs(index - limit - best) > 8 && scores[index] >= bestScore - 0.12f) return null
++        }
++        return best * DubHistory.STEP_MS
++    }
++
++    private fun score(a: FloatArray, b: FloatArray, x: Int, y: Int): Float {
++        var sum = 0f
++        var aa = 0f
++        var bb = 0f
++        var count = 0
++        for (i in 0 until WINDOW) {
++            val u = a[x + i * STRIDE]
++            val v = b[y + i * STRIDE]
++            if (u.isNaN() || v.isNaN()) continue
++            sum += u * v
++            aa += u * u
++            bb += v * v
++            count++
++        }
++        return if (count >= MIN_OVERLAP && aa > 6 && bb > 6) sum / sqrt(aa * bb) else 0f
++    }
++}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
 new file mode 100644
-index 0000000..bd545d9
+index 0000000..7457d46
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
-@@ -0,0 +1,809 @@
+@@ -0,0 +1,1057 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import androidx.compose.runtime.getValue
@@ -1302,6 +1588,8 @@ index 0000000..bd545d9
 +import androidx.media3.common.TrackSelectionOverride
 +import androidx.media3.exoplayer.ExoPlayer
 +import com.nuvio.tv.core.network.NetworkResult
++import com.nuvio.tv.core.util.findCause
++import androidx.media3.datasource.HttpDataSource
 +import com.nuvio.tv.core.streams.supportsStreamResource
 +import com.nuvio.tv.domain.model.Addon
 +import com.nuvio.tv.domain.model.LocalScraperResult
@@ -1335,6 +1623,9 @@ index 0000000..bd545d9
 +    private var autoRate by mutableStateOf(1.0)
 +    private var referenceRetry = false
 +    private var verifiedReference = false
++    private var wideSearch = false
++    private var nextWideCheck = 0L
++    private var measurementStart = 0L
 +    private val preferences = controller.context.getSharedPreferences("dub_sync", android.content.Context.MODE_PRIVATE)
 +    var syncOptions by mutableStateOf(
 +        DubSyncOptions(
@@ -1379,6 +1670,7 @@ index 0000000..bd545d9
 +    }
 +
 +    val syncInfo: String get() = when {
++        blocked -> feedback.orEmpty()
 +        active == null -> "Ses menüsünden harici bir dublaj seçin."
 +        !canAnalyze -> "İki noktalı ayar açık. Şimdi senkronla ile otomatik ölçüme dönün."
 +        referenceFailed -> "Ana ses okunamadı. Manuel senkron kullanabilirsiniz."
@@ -1392,9 +1684,22 @@ index 0000000..bd545d9
 +
 +    fun updateSyncOptions(options: DubSyncOptions) {
 +        syncOptions = options
++        updateSpeechTracking()
 +        preferences.edit().putBoolean("opening", options.opening)
 +            .putBoolean("periodic", options.periodic).putBoolean("continuous", options.continuous).apply()
 +        if (!options.continuous && !options.opening && !options.periodic) setSyncWindow(false)
++        if (!options.continuous && !options.opening && !options.periodic) schedule.finishSearch()
++    }
++
++    private fun updateSpeechTracking() {
++        if (analyzing && syncOptions.continuous) {
++            if (alignment.speech == null) {
++                alignment.speech = DubSpeechTracker(controller.context.applicationContext, controller.scope)
++            }
++        } else {
++            alignment.speech?.stop()
++            alignment.speech = null
++        }
 +    }
 +
 +    private fun setSyncWindow(enabled: Boolean) {
@@ -1407,6 +1712,11 @@ index 0000000..bd545d9
 +            }
 +        }
 +        analyzing = enabled
++        updateSpeechTracking()
++        wideSearch = false
++        nextWideCheck = 0L
++        measurementStart = android.os.SystemClock.elapsedRealtime()
++        if (!enabled) schedule.finishSearch()
 +        if (enabled) lastResult = null
 +        referenceRetry = false
 +        verifiedReference = false
@@ -1555,6 +1865,7 @@ index 0000000..bd545d9
 +    private var active by mutableStateOf<LocalScraperResult?>(null)
 +    private var attempted by mutableStateOf<LocalScraperResult?>(null)
 +    private var feedback by mutableStateOf<String?>(null)
++    private var blocked by mutableStateOf(false)
 +    private var preparation: Job? = null
 +    private var delayMs by mutableStateOf(0)
 +    private var frameRate by mutableStateOf(DubFrameRate.NORMAL)
@@ -1575,7 +1886,7 @@ index 0000000..bd545d9
 +
 +    fun onVideoSeek() {
 +        val player = auxiliary ?: return
-+        if (waitingForLanguage) return
++        if (waitingForLanguage || blocked) return
 +        setSyncWindow(false)
 +        rateTracker.reset()
 +        if (canAnalyze) referenceFailed = false
@@ -1646,6 +1957,10 @@ index 0000000..bd545d9
 +    private fun selectLanguage(index: Int) {
 +        val option = options.getOrNull(index) ?: return
 +        val player = auxiliary ?: return
++        if (blocked) {
++            attempted?.let { play(it) }
++            return
++        }
 +        if (choice == index && active != null) return
 +        if (choice != index) {
 +            schedule.restart()
@@ -1780,9 +2095,9 @@ index 0000000..bd545d9
 +                // Start a fresh reference at the current position without interrupting the video.
 +                referenceRetry = true
 +                releaseReference()
-+                alignment.reset(true)
++                alignment.reset(true, keepWide = true)
 +                android.util.Log.i("ManualDub", "MPV reference retry")
-+            } else if (now - referenceStart > 60000 || current.playbackState == Player.STATE_ENDED) {
++            } else if (now - referenceStart > 60000 && !wideSearch || current.playbackState == Player.STATE_ENDED) {
 +                releaseReference()
 +                nextReference = now + 15000
 +            } else {
@@ -1844,7 +2159,10 @@ index 0000000..bd545d9
 +        pauseForLoad()
 +        delayMs = 0
 +        frameRate = DubFrameRate.NORMAL
-+        val mediaFactory = PlayerMediaSourceFactory(controller.context.applicationContext)
++        val mediaFactory = PlayerMediaSourceFactory(
++            controller.context.applicationContext,
++            handleRateLimitExternally = true
++        )
 +        val headers = source.headers.orEmpty()
 +        fun prepare(mime: String?) {
 +            val media = mediaFactory.createMediaSource(
@@ -1861,12 +2179,33 @@ index 0000000..bd545d9
 +            player.prepare()
 +        }
 +        var retried = false
++        var rateLimitAttempts = 0
++        var rateLimited = false
++        var retryAt = 0L
 +        player.addListener(object : Player.Listener {
 +            override fun onTracksChanged(tracks: Tracks) {
 +                if (auxiliary !== player) return
 +                val available = audioOptions(tracks)
 +                if (available.isEmpty()) return
++                val wanted = choice?.let { options.getOrNull(it) }
 +                options = available
++                if (wanted != null) {
++                    val restored = available.indexOfFirst {
++                        it.title == wanted.title && it.group.mediaTrackGroup == wanted.group.mediaTrackGroup &&
++                            it.index == wanted.index
++                    }.takeIf { it >= 0 } ?: available.indexOfFirst { it.title == wanted.title }
++                    if (restored < 0) {
++                        fail("Seçilen ses parçası bulunamadı · Başka bir kaynak seçin")
++                        return
++                    }
++                    choice = restored
++                    val selected = available[restored]
++                    if (!selected.group.isTrackSelected(selected.index)) {
++                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
++                            .setOverrideForType(TrackSelectionOverride(selected.group.mediaTrackGroup, selected.index))
++                            .build()
++                    }
++                }
 +                android.util.Log.i("ManualDub", "Audio tracks: ${available.map { it.title }}")
 +                if (available.size > 1 && choice == null) {
 +                    waitingForLanguage = true
@@ -1877,8 +2216,32 @@ index 0000000..bd545d9
 +            }
 +
 +            override fun onPlayerError(error: PlaybackException) {
-+                if (auxiliary !== player) return
++                if (auxiliary !== player || blocked) return
 +                android.util.Log.w("ManualDub", "Playback failed: ${error.errorCodeName}")
++                val http = error.findCause<HttpDataSource.InvalidResponseCodeException>()
++                if (http?.responseCode == 429 && (active != null || choice != null)) {
++                    val header = http.headerFields.entries
++                        .firstOrNull { it.key?.equals("Retry-After", ignoreCase = true) == true }
++                        ?.value?.firstOrNull()?.trim()
++                    val wait = ParallelRangeRetryAfter.parseHeaderMs(header) ?: (15_000L shl rateLimitAttempts)
++                    rateLimited = true
++                    setSyncWindow(false)
++                    if (!resumeAfterLoad) pauseForLoad()
++                    player.pause()
++                    val retry = rateLimitAttempts < 2 && wait <= 60_000L
++                    if (retry) {
++                        rateLimitAttempts++
++                        retryAt = android.os.SystemClock.elapsedRealtime() + wait.coerceAtLeast(1000L)
++                        feedback = "Ses sunucusu yoğun · ${(wait.coerceAtLeast(1000L) + 999) / 1000} sn sonra tekrar denenecek"
++                    } else {
++                        retryAt = 0L
++                        blocked = true
++                        feedback = "Ses sunucusu istekleri sınırladı · Başka bir kaynak seçin"
++                    }
++                    showSyncNotice(feedback.orEmpty())
++                    android.util.Log.w("ManualDub", "Dub HTTP 429; retry=$retry waitMs=$wait")
++                    return
++                }
 +                if (!retried && error.errorCode in listOf(
 +                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
 +                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
@@ -1898,8 +2261,45 @@ index 0000000..bd545d9
 +        prepare(null)
 +        sync = controller.scope.launch {
 +            var startedAt = android.os.SystemClock.elapsedRealtime()
++            var stalled = false
++            var recoveryHoldUntil = 0L
++            var nextRecoveryHold = 0L
++            var unmatchedMs = 0L
++            var lastSampleAt = 0L
++            var warned = false
++            var nextSpeechCheck = 0L
++            var priorSpeech: Int? = null
 +            while (auxiliary === player) {
 +                val now = android.os.SystemClock.elapsedRealtime()
++                if (blocked) {
++                    if (controller.hasActivePlayIntent()) pauseForLoad()
++                    kotlinx.coroutines.delay(250)
++                    continue
++                }
++                if (rateLimited) {
++                    if (controller.hasActivePlayIntent()) pauseForLoad()
++                    if (retryAt != 0L && now >= retryAt) {
++                        retryAt = 0L
++                        rateLimited = false
++                        stalled = true
++                        recoveryHoldUntil = 0L
++                        pendingSeekAt = null
++                        lastSeekTarget = targetPosition().coerceAtLeast(0L)
++                        lastSeekTime = now
++                        startedAt = now
++                        player.seekTo(lastSeekTarget!!)
++                        player.prepare()
++                        schedule.verify()
++                        feedback = "Dublaj yeniden yükleniyor…"
++                        android.util.Log.i("ManualDub", "Retrying limited dub")
++                    }
++                    kotlinx.coroutines.delay(200)
++                    continue
++                }
++                if (recoveryHoldUntil != 0L && now >= recoveryHoldUntil) {
++                    recoveryHoldUntil = 0L
++                    resumeMain()
++                }
 +                if (waitingForLanguage) {
 +                    startedAt = now
 +                    kotlinx.coroutines.delay(100)
@@ -1916,6 +2316,11 @@ index 0000000..bd545d9
 +                }
 +                val target = targetPosition()
 +                val playing = controller.isPlaybackCurrentlyPlaying() && mpv?.isPausedForCacheNow() != true
++                if (active != null && player.playbackState == Player.STATE_BUFFERING && playing) {
++                    // The video clock keeps advancing while the dub has no data.
++                    stalled = true
++                    lastSampleAt = 0L
++                }
 +                val seekAt = pendingSeekAt
 +                if (seekAt != null) {
 +                    if (now - seekAt < 300 || mpv?.isSeekingNow() == true) {
@@ -1923,6 +2328,7 @@ index 0000000..bd545d9
 +                        continue
 +                    }
 +                    pendingSeekAt = null
++                    stalled = active != null
 +                    lastSeekTarget = target.coerceAtLeast(0L)
 +                    lastSeekTime = now
 +                    player.seekTo(lastSeekTarget!!)
@@ -1945,22 +2351,53 @@ index 0000000..bd545d9
 +                        continue
 +                    }
 +                    val drift = player.currentPosition - target.coerceAtLeast(0L)
-+                    val threshold = if (active == null) 350 else 1800
++                    val threshold = when {
++                        active == null -> 350
++                        lastSeekTarget != null -> 350
++                        else -> 850
++                    }
 +                    if (abs(drift) > threshold) {
 +                        val position = target.coerceAtLeast(0L)
-+                        if (lastSeekTarget == null || abs(position - lastSeekTarget!!) > 1500) {
++                        stalled = true
++                        // A slow seek can leave the audio chasing a moving target indefinitely.
++                        // Hold the video only on recovery, never for an ordinary successful seek.
++                        val holdForRecovery = active != null && playing && lastSeekTarget != null &&
++                            now >= nextRecoveryHold && abs(drift) >= 850
++                        if (holdForRecovery) {
++                            pauseForLoad()
++                            recoveryHoldUntil = now + 1000L
++                            nextRecoveryHold = now + 15000L
++                        }
++                        if (holdForRecovery || lastSeekTarget == null ||
++                            (abs(position - lastSeekTarget!!) > 1500 && now - lastSeekTime >= 4000)) {
 +                            player.pause()
++                            android.util.Log.i("ManualDub", "Audio clock recovery: $drift ms")
 +                            lastSeekTarget = position
 +                            lastSeekTime = now
 +                            player.seekTo(position)
 +                        } else if (now - lastSeekTime > 6000) {
-+                            fail("Ses bu konuma sarılamadı")
-+                            break
++                            if (active == null) {
++                                fail("Ses bu konuma sarılamadı")
++                                break
++                            }
++                            // Keep the selected track; a late seek is not a source failure.
++                            lastSeekTime = now
++                            player.seekTo(position)
++                            showSyncNotice("Dublaj yeniden eşleniyor")
++                            android.util.Log.w("ManualDub", "Retrying dub seek at $position ms")
 +                        }
 +                        kotlinx.coroutines.delay(100)
 +                        continue
 +                    } else {
 +                        lastSeekTarget = null
++                        if (stalled) {
++                            stalled = false
++                            recoveryHoldUntil = 0L
++                            resumeMain()
++                            feedback = "Etkin · ${requested?.title ?: options.firstOrNull()?.title.orEmpty()}"
++                            if (analyzing) alignment.reset(true, keepWide = true)
++                            lastSampleAt = 0L
++                        }
 +                        if (active == null) {
 +                            if (mpv != null && !mpv.setExternalAudioMute(true)) {
 +                                fail("Ana ses kapatılamadı")
@@ -1979,19 +2416,88 @@ index 0000000..bd545d9
 +                        val videoPosition = controller.currentPlaybackPositionMs() ?: 0L
 +                        val window = schedule.tick(now, playing && player.isPlaying, syncOptions)
 +                        setSyncWindow(window && canAnalyze && !referenceFailed)
-+                        if (analyzing && main != null && !alignment.hasReference && !referenceRetry &&
++                        val videoBufferMs = main?.totalBufferedDuration
++                            ?: ((mpv?.demuxerCacheDurationSec() ?: 0.0) * 1000).toLong()
++                        val enoughBuffer = videoBufferMs >= 6000L && player.totalBufferedDuration >= 3000L
++                        if (referencePlayer != null && (videoBufferMs < 2000L || player.totalBufferedDuration < 1000L)) {
++                            releaseReference()
++                            nextReference = now + 15000L
++                            referenceRetry = false
++                            alignment.reset(analyzing)
++                            android.util.Log.i("ManualDub", "Reference paused for low playback buffer")
++                        }
++                        if (analyzing && main != null && !alignment.hasReference && !referenceRetry && enoughBuffer &&
++                            now >= nextReference &&
 +                            now - referenceStart >= 8_000L && playing) {
 +                            referenceRetry = true
 +                            alignment.reset(true)
 +                            android.util.Log.i("ManualDub", "Exo PCM unavailable, using audio reference")
 +                        }
 +                        val useReference = mpv != null || referenceRetry
-+                        if (analyzing && useReference) updateReference(now, playing, videoPosition, speed.speed)
++                        if (analyzing && useReference && (referencePlayer != null || enoughBuffer)) {
++                            updateReference(now, playing, videoPosition, speed.speed)
++                        }
 +                        if (analyzing && playing && (!useReference || referencePlayer?.isPlaying == true)) {
++                            if (lastSampleAt != 0L && player.isPlaying) {
++                                unmatchedMs += (now - lastSampleAt).coerceIn(0L, 250L)
++                            }
++                            lastSampleAt = now
 +                            var shift = alignment.estimate(now, videoPosition, target, ratio)
 +                            val confirmed = alignment.confirmed
++                            val speech = alignment.speech
++                            if (speech != null && confirmed == null && now - measurementStart >= 21_000L &&
++                                now >= nextSpeechCheck) {
++                                nextSpeechCheck = now + 3500L
++                                val match = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
++                                    speech.estimate(videoPosition, target)
++                                }
++                                if (auxiliary !== player || alignment.speech !== speech || pendingSeekAt != null) continue
++                                val prior = priorSpeech
++                                priorSpeech = match
++                                if (match != null && prior != null && abs(match - prior) <= 64) {
++                                    unmatchedMs = 0L
++                                    warned = false
++                                    android.util.Log.i("ManualDub", "Speech alignment verified: $match ms")
++                                    if (abs(match) >= 128) shift = match
++                                }
++                            } else if (confirmed != null || speech == null) {
++                                priorSpeech = null
++                            }
++                            if (shift == null && confirmed == null && now - measurementStart >= 15_000L &&
++                                now >= nextWideCheck && alignment.hasReference) {
++                                if (!wideSearch) {
++                                    wideSearch = true
++                                    schedule.extendSearch()
++                                    android.util.Log.i("ManualDub", "Wide sync search: ±90 s")
++                                }
++                                nextWideCheck = now + 3500L
++                                alignment.reportWideSearch()
++                                val samples = alignment.wideSnapshot(videoPosition, target)
++                                val match = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
++                                    DubWideMatcher.match(samples.first, samples.second)
++                                }
++                                if (auxiliary !== player || !analyzing || pendingSeekAt != null || !wideSearch) continue
++                                if (match != null) {
++                                    shift = match
++                                    rateTracker.reset()
++                                    android.util.Log.i("ManualDub", "Wide alignment: $match ms")
++                                }
++                            }
++                            if (confirmed != null || shift != null) {
++                                unmatchedMs = 0L
++                                warned = false
++                            } else if (!warned && unmatchedMs >= 30_000L) {
++                                warned = true
++                                showSyncNotice("Ses eşleşmedi · Bölümü kontrol edin veya başka kaynak seçin")
++                                android.util.Log.w("ManualDub", "No verified match after 30 seconds of playback")
++                            }
 +                            if (confirmed != null) {
 +                                verifiedReference = true
++                                nextWideCheck = now + 12_000L
++                                if (wideSearch) {
++                                    wideSearch = false
++                                    schedule.finishSearch()
++                                }
 +                                val rate = if (fittedRatio == null && frameRate == DubFrameRate.NORMAL)
 +                                    rateTracker.observe(videoPosition, target + confirmed, autoRate) else null
 +                                if (rate != null) {
@@ -2001,7 +2507,21 @@ index 0000000..bd545d9
 +                                    android.util.Log.i("ManualDub", "Automatic FPS: $rate")
 +                                }
 +                            }
++                            if (shift != null && syncOptions.continuous && abs(shift) <= 240 && abs(drift) <= 100) {
++                                // Steer towards the new target without flushing the audio decoder.
++                                fittedOffset += shift
++                                lastCorrection = shift
++                                rateTracker.reset()
++                                alignment.reset(true)
++                                priorSpeech = null
++                                measurementStart = now
++                                android.util.Log.i("ManualDub", "Gradual alignment: $shift ms")
++                                continue
++                            }
 +                            if (shift != null) {
++                                priorSpeech = null
++                                // A cut changes the offset. Never estimate playback speed across it.
++                                rateTracker.reset()
 +                                fittedOffset += shift
 +                                lastCorrection = shift
 +                                showSyncNotice("Senkron düzeltildi · $shift ms")
@@ -2015,13 +2535,17 @@ index 0000000..bd545d9
 +                            }
 +                        }
 +                        val rate = speed.speed * ratio.toFloat()
-+                        val corrected = speed.withSpeed(if (playing && abs(drift) in 180L..1800L) {
-+                            rate * if (drift > 0) 0.96f else 1.04f
-+                        } else rate)
++                        val correction = if (playing && syncOptions.continuous && abs(drift) < 350L) {
++                            dubClockMultiplier(drift)
++                        } else if (playing && abs(drift) >= 180L) {
++                            if (drift > 0) 0.96f else 1.04f
++                        } else 1f
++                        val corrected = speed.withSpeed(rate * correction)
 +                        if (player.playbackParameters != corrected) player.playbackParameters = corrected
 +                        player.playWhenReady = playing && target >= 0
 +                    }
 +                }
++                if (!playing || !analyzing) lastSampleAt = 0L
 +                if (!playing && player.playWhenReady) player.pause()
 +                kotlinx.coroutines.delay(100)
 +            }
@@ -2030,6 +2554,15 @@ index 0000000..bd545d9
 +
 +    private fun fail(message: String) {
 +        android.util.Log.w("ManualDub", "Audio failed: $message")
++        if (active != null || choice != null) {
++            blocked = true
++            setSyncWindow(false)
++            if (!resumeAfterLoad) pauseForLoad()
++            auxiliary?.pause()
++            feedback = "$message · Başka bir kaynak seçin"
++            showSyncNotice(feedback.orEmpty())
++            return
++        }
 +        val source = attempted
 +        stop()
 +        attempted = source
@@ -2053,6 +2586,7 @@ index 0000000..bd545d9
 +    }
 +
 +    fun stop() {
++        blocked = false
 +        if (auxiliary != null) android.util.Log.i("ManualDub", "Stopping external audio")
 +        releaseReference()
 +        referenceFailed = false
@@ -2732,6 +3266,49 @@ index 81f7ef5..668b572 100644
  data class MpvTrackSnapshot(
      val audioTracks: List<MpvTrack>,
      val subtitleTracks: List<MpvTrack>
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt
+index 1ecc476..dfb2af0 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt
+@@ -68,13 +68,16 @@ import javax.net.ssl.SSLContext
+ import javax.net.ssl.TrustManager
+ import javax.net.ssl.X509TrustManager
+ 
+-internal class PlayerMediaSourceFactory(private val context: Context) {
++internal class PlayerMediaSourceFactory(
++    private val context: Context,
++    private val handleRateLimitExternally: Boolean = false
++) {
+     private var customExtractorsFactory: ExtractorsFactory? = null
+     private var customSubtitleParserFactory: SubtitleParser.Factory? = null
+     // Blu-ray clips use their own extractors instead of customExtractorsFactory; this lets the
+     // player wrap them too, given the stream url.
+     @Volatile private var bdavExtractorsWrapper: ((ExtractorsFactory, String) -> ExtractorsFactory)? = null
+-    private val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy()
++    private val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy(handleRateLimitExternally)
+ 
+     @Volatile private var currentVodCacheUrl: String? = null
+     @Volatile private var currentVodCacheResolvedUrl: String? = null
+@@ -1363,7 +1366,9 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
+     }
+ }
+ 
+-private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6) {
++private class PlayerLoadErrorHandlingPolicy(
++    private val handleRateLimitExternally: Boolean
++) : DefaultLoadErrorHandlingPolicy(6) {
+     override fun getFallbackSelectionFor(
+         fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+         loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+@@ -1394,7 +1399,7 @@ private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6)
+         val httpException = loadErrorInfo.exception.findCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+         if (httpException != null) {
+             val code = httpException.responseCode
+-            if (isPermanentHttpStatus(code)) {
++            if (isPermanentHttpStatus(code) || (handleRateLimitExternally && code == 429)) {
+                 return androidx.media3.common.C.TIME_UNSET
+             }
+         }
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
 index 682c6b7..48c5e91 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
@@ -2861,7 +3438,7 @@ index 96f2802..04d1bc7 100644
              logSwitchTrace(
                  stage = "restore-audio",
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
-index 6516968..5c34bac 100644
+index 6516968..e887264 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
 @@ -67,6 +67,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -2971,7 +3548,7 @@ index 6516968..5c34bac 100644
      onShowSubtitleDialog: () -> Unit,
      onToggleSubtitles: () -> Unit,
      onShowSpeedDialog: () -> Unit,
-@@ -3193,6 +3239,19 @@ private fun PlayerControlsOverlay(
+@@ -3193,6 +3239,21 @@ private fun PlayerControlsOverlay(
                          )
                      }
  
@@ -2979,7 +3556,9 @@ index 6516968..5c34bac 100644
 +                        ControlButton(
 +                            icon = Icons.Default.AutoAwesome,
 +                            contentDescription = "Ses senkronu",
-+                            contentColor = if (viewModel.controller.manualDub.syncActive) Color.Red else Color.White,
++                            contentColor = if (viewModel.controller.manualDub.syncActive) {
++                                NuvioTheme.colors.Secondary
++                            } else Color.White,
 +                            focusRequester = dubSyncFocus,
 +                            onClick = onShowDubSync,
 +                            upFocusRequester = progressUpTarget,
@@ -2991,11 +3570,35 @@ index 6516968..5c34bac 100644
                      if (uiState.chapters.isNotEmpty() && !isLivePlayback) {
                          ControlButton(
                              icon = Icons.AutoMirrored.Filled.Toc,
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt
+index e25af5f..93be6b3 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/AudioSubtitleSyncController.kt
+@@ -1446,7 +1446,7 @@ internal class AudioSubtitleSyncController(
+         @Volatile
+         private var cachedWeights: SileroVadWeights? = null
+ 
+-        private fun loadWeights(context: Context): SileroVadWeights {
++        internal fun loadWeights(context: Context): SileroVadWeights {
+             cachedWeights?.let { return it }
+             return synchronized(this) {
+                 cachedWeights ?: context.resources.openRawResource(R.raw.silero_vad_v5_16k).use {
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
-index a27ec01..ba626ff 100644
+index a27ec01..ee2900c 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/audiosync/PlaybackAudioTap.kt
-@@ -28,6 +28,7 @@ internal interface PlaybackPcmListener {
+@@ -17,6 +17,10 @@ internal interface PlaybackPcmListener {
+ 
+     /** [mono] is only valid during the call. */
+     fun onPlaybackPcm(mono: FloatArray, frames: Int, sampleRate: Int, mediaTimeUs: Long)
++
++    // A dialogue detector needs the centre channel as well as the ambience signal.
++    fun wantsDialoguePcm(): Boolean = false
++    fun onDialoguePcm(mono: FloatArray, frames: Int, sampleRate: Int, mediaTimeUs: Long) = Unit
+ }
+ 
+ /**
+@@ -28,6 +32,7 @@ internal interface PlaybackPcmListener {
  internal class PlaybackAudioTap(
      sink: AudioSink,
      private val listener: PlaybackPcmListener,
@@ -3003,7 +3606,7 @@ index a27ec01..ba626ff 100644
  ) : ForwardingAudioSink(sink) {
      private var pcmFormat: Format? = null
      private var outputStreamOffsetUs = 0L
-@@ -92,6 +93,18 @@ internal class PlaybackAudioTap(
+@@ -92,6 +97,18 @@ internal class PlaybackAudioTap(
          val durationUs = frames * 1_000_000L / format.sampleRate
          if (!listener.wantsPlaybackPcm(mediaTimeUs, durationUs)) return
          if (mono.size < frames) mono = FloatArray(frames)
@@ -3017,11 +3620,25 @@ index a27ec01..ba626ff 100644
 +                mono[frame] = (left - right) * 0.5f
 +            }
 +            listener.onPlaybackPcm(mono, frames, format.sampleRate, mediaTimeUs)
-+            return
++            if (!listener.wantsDialoguePcm()) return
 +        }
          PcmDownmix.toMono(
              buffer = data,
              startByte = data.position(),
+@@ -101,7 +118,12 @@ internal class PlaybackAudioTap(
+             centerIndex = if (channels >= 3) 2 else -1,
+             out = mono,
+         )
+-        listener.onPlaybackPcm(mono, frames, format.sampleRate, mediaTimeUs)
++        if (!preferAmbience || channels < 2) {
++            listener.onPlaybackPcm(mono, frames, format.sampleRate, mediaTimeUs)
++        }
++        if (listener.wantsDialoguePcm()) {
++            listener.onDialoguePcm(mono, frames, format.sampleRate, mediaTimeUs)
++        }
+     }
+ }
+ 
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LocalServiceDialog.kt
 new file mode 100644
 index 0000000..96f6d68

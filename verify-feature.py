@@ -3,12 +3,20 @@ from pathlib import Path
 
 main = Path("app/src/main/java/com/nuvio/tv/ui/screens/player")
 required = {
-    main / "ManualDub.kt": ("selectLanguage", "updateReference", "alignment.estimate", "onVideoSeek",
-                             "getInstalledAddons", "enabledScrapers", "calibrate", "DubFrameRate"),
+    main / 'DubSpeechTracker.kt': ('SileroVad', 'SpeechAnalyzer', 'Dispatchers.Default'),
+    main / 'DubRateTracker.kt': ('dubClockMultiplier',),
+    main / 'PlayerMediaSourceFactory.kt': ('handleRateLimitExternally',),
+    main / 'DubSyncSchedule.kt': ('options.continuous', '600_000L'),
+    main / 'audiosync/PlaybackAudioTap.kt': ('onDialoguePcm',),
+    main / 'ManualDub.kt': ('selectLanguage', 'updateReference', 'alignment.estimate', 'onVideoSeek',
+                              'getInstalledAddons', 'enabledScrapers', 'calibrate', 'DubFrameRate',
+                              'Speech alignment verified', 'Dub HTTP 429', 'Retrying dub seek', 'blocked'),
+
     main / "MpvObservedState.kt": ("MPV_FORMAT_NODE", "time-pos"),
     main / "DubSyncDialog.kt": ("requestSync", "syncOptions"),
+    main / "DubWideMatcher.kt": ("MAX_SHIFT", "SECOND_START", "MIN_OVERLAP"),
     main / "DubAlignment.kt": ("PlaybackPcmListener", "fun estimate", "previous"),
-    main / "PlayerScreen.kt": ("dub.rows()", "dub.select(", "dub.externalFrameRate"),
+    main / "PlayerScreen.kt": ("dub.rows()", "dub.select(", "dub.externalFrameRate", "NuvioTheme.colors.Secondary"),
     main / "PlayerRuntimeControllerInitialization.kt": ("dubAlignment.primary",),
     main / "NuvioMpvSurfaceView.kt": ("setExternalAudioMute",),
     Path("app/build.gradle.kts"): ("onurceylaner34", "nuvio-manualdub", ".manualdub"),
