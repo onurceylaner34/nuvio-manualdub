@@ -14,15 +14,14 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: NuvioMedia/NuvioTV
-          ref: 29184842c62eedffd60082ff250f060303b7492e
-          path: upstream
-          persist-credentials: false
+      - name: Fetch Nuvio source without submodules
+        run: |
+          git init upstream
+          git -C upstream fetch --no-recurse-submodules --depth=1 https://github.com/NuvioMedia/NuvioTV.git 29184842c62eedffd60082ff250f060303b7492e
+          git -C upstream checkout --detach FETCH_HEAD
       - name: Verify the release base
         working-directory: upstream
         run: |
@@ -33,7 +32,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Find the newest published Nuvio TV version
@@ -42,12 +41,11 @@ jobs:
           tag=$(curl -fsSL https://api.github.com/repos/NuvioMedia/NuvioTV/releases | jq -er 'map(select(.draft == false)) | first | .tag_name')
           [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        with:
-          repository: NuvioMedia/NuvioTV
-          ref: ${{ steps.release.outputs.tag }}
-          path: upstream
-          persist-credentials: false
+      - name: Fetch Nuvio source without submodules
+        run: |
+          git init upstream
+          git -C upstream fetch --no-recurse-submodules --depth=1 https://github.com/NuvioMedia/NuvioTV.git ${{ steps.release.outputs.tag }}
+          git -C upstream checkout --detach FETCH_HEAD
       - name: Check compatibility without publishing an untested update
         working-directory: upstream
         run: |
