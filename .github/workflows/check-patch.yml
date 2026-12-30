@@ -5,6 +5,8 @@ on:
       - ManualDub.patch
       - verify-feature.py
       - .github/workflows/check-patch.yml
+  schedule:
+    - cron: '17 5 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,12 +15,40 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: NuvioMedia/NuvioTV
           ref: 29184842c62eedffd60082ff250f060303b7492e
           path: upstream
-      - name: Apply and verify
+          persist-credentials: false
+      - name: Verify the release base
+        working-directory: upstream
+        run: |
+          git apply --check ../ManualDub.patch
+          git apply ../ManualDub.patch
+          python3 ../verify-feature.py
+  upstream:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Find the newest published Nuvio TV version
+        id: release
+        run: |
+          tag=$(curl -fsSL https://api.github.com/repos/NuvioMedia/NuvioTV/releases | jq -er 'map(select(.draft == false)) | first | .tag_name')
+          [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: NuvioMedia/NuvioTV
+          ref: ${{ steps.release.outputs.tag }}
+          path: upstream
+          persist-credentials: false
+      - name: Check compatibility without publishing an untested update
         working-directory: upstream
         run: |
           git apply --check ../ManualDub.patch
