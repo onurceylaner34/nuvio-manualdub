@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 5987ec8..b7fc167 100644
+index 5987ec8..ae25db7 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -1,4 +1,4 @@
@@ -14,8 +14,8 @@ index 5987ec8..b7fc167 100644
          targetSdk = 36
 -        versionCode = 1089
 -        versionName = "1.2.0-beta.10"
-+        versionCode = 1097
-+        versionName = "1.2.0-beta.10.8"
++        versionCode = 1099
++        versionName = "1.2.0-beta.10.10"
  
          buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
          buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
@@ -187,6 +187,45 @@ index 2c60f81..ef01e82 100644
                  .header("trakt-api-version", "2")
                  .build()
  
+diff --git a/app/src/main/java/com/nuvio/tv/core/streams/StreamBadgeRules.kt b/app/src/main/java/com/nuvio/tv/core/streams/StreamBadgeRules.kt
+index 512f3fe..1c22154 100644
+--- a/app/src/main/java/com/nuvio/tv/core/streams/StreamBadgeRules.kt
++++ b/app/src/main/java/com/nuvio/tv/core/streams/StreamBadgeRules.kt
+@@ -167,7 +167,11 @@ internal object StreamBadgeRulesParser {
+                 groupId = filter.groupId.orEmpty(),
+                 name = name,
+                 pattern = pattern,
+-                imageURL = filter.imageURL.orEmpty(),
++                imageURL = filter.imageURL.orEmpty().trim().let { image ->
++                    if (image.isEmpty()) image else runCatching {
++                        java.net.URI(sourceUrl.trim()).resolve(image).toString()
++                    }.getOrDefault(image)
++                },
+                 isEnabled = filter.isEnabled ?: true,
+                 tagColor = filter.tagColor.orEmpty(),
+                 tagStyle = filter.tagStyle.orEmpty(),
+@@ -417,6 +421,7 @@ internal object StreamBadgeMatcher {
+             stream.name,
+             stream.title,
+             stream.description,
++            stream.quality,
+             parsed?.rawTitle,
+             parsed?.parsedTitle,
+             parsed?.resolution,
+@@ -469,11 +474,13 @@ private data class StreamBadgePayload(
+ )
+ 
+ @Serializable
++@OptIn(ExperimentalSerializationApi::class)
+ private data class StreamBadgeFilterPayload(
+     val id: String? = null,
+     val groupId: String? = null,
+     val name: String? = null,
+     val pattern: String? = null,
++    @JsonNames("imageUrl", "image_url")
+     val imageURL: String? = null,
+     val isEnabled: Boolean? = null,
+     val tagColor: String? = null,
 diff --git a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt b/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
 index de31d0b..e38ba51 100644
 --- a/app/src/main/java/com/nuvio/tv/core/tmdb/TmdbCollectionSourceResolver.kt
@@ -440,11 +479,24 @@ index fd7ebe2..bb5964f 100644
              inProgressMemoryCache = CachedSnapshot(profileId, lastModified, length, parsed)
              parsed
          } catch (e: Exception) {
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/StreamBadgeSettingsDataStore.kt b/app/src/main/java/com/nuvio/tv/data/local/StreamBadgeSettingsDataStore.kt
+index 62138d2..bd3cb0c 100644
+--- a/app/src/main/java/com/nuvio/tv/data/local/StreamBadgeSettingsDataStore.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/StreamBadgeSettingsDataStore.kt
+@@ -71,7 +71,7 @@ class StreamBadgeSettingsDataStore @Inject constructor(
+             showFileSizeBadges = prefs[showFileSizeBadgesKey] ?: true,
+             showAddonLogo = prefs[showAddonLogoKey] ?: true,
+             badgePlacement = prefs[streamBadgePlacementKey].toStreamBadgePlacement(),
+-            showInPlayer = prefs[showInPlayerKey] ?: false,
++            showInPlayer = prefs[showInPlayerKey] ?: true,
+             playerBadgeSource = prefs[playerBadgeSourceKey].orEmpty()
+         )
+     }.shareIn(scope, SharingStarted.Eagerly, replay = 1)
 diff --git a/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt b/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
-index 08cf963..cfc918c 100644
+index 08cf963..d60c55b 100644
 --- a/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
 +++ b/app/src/main/java/com/nuvio/tv/data/mapper/CatalogMapper.kt
-@@ -14,7 +14,7 @@ fun MetaPreviewDto.toDomainOrNull(catalogType: String, sourceAddonBaseUrl: Strin
+@@ -14,13 +14,13 @@ fun MetaPreviewDto.toDomainOrNull(catalogType: String, sourceAddonBaseUrl: Strin
          type = ContentType.fromString(resolvedType),
          rawType = resolvedType,
          name = resolvedName,
@@ -453,8 +505,15 @@ index 08cf963..cfc918c 100644
          posterShape = PosterShape.fromString(posterShape),
          background = background,
          logo = logo,
+         description = description,
+         releaseInfo = releaseInfo,
+-        imdbRating = imdbRating?.toFloatOrNull(),
++        imdbRating = parseImdbRating(imdbRating),
+         genres = genres ?: emptyList(),
+         runtime = runtime,
+         status = status?.trim()?.takeIf { it.isNotBlank() },
 diff --git a/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt b/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt
-index e2e0b32..49c0f76 100644
+index e2e0b32..38f78bd 100644
 --- a/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt
 +++ b/app/src/main/java/com/nuvio/tv/data/mapper/MetaMapper.kt
 @@ -26,7 +26,7 @@ fun MetaDto.toDomain(episodeLabel: String = "Episode"): Meta {
@@ -466,6 +525,40 @@ index e2e0b32..49c0f76 100644
          posterShape = PosterShape.fromString(posterShape),
          background = background,
          logo = logo,
+@@ -37,7 +37,7 @@ fun MetaDto.toDomain(episodeLabel: String = "Episode"): Meta {
+         description = description,
+         releaseInfo = releaseInfo,
+         status = status?.trim()?.takeIf { it.isNotBlank() },
+-        imdbRating = imdbRating?.toFloatOrNull(),
++        imdbRating = parseImdbRating(imdbRating),
+         genres = genres ?: emptyList(),
+         runtime = runtime,
+         director = directors,
+@@ -84,7 +84,7 @@ fun VideoDto.toDomain(episodeLabel: String = "Episode"): Video {
+         episode = episode ?: number,
+         overview = overview ?: description,
+         runtime = parseEpisodeRuntimeMinutes(runtime),
+-        rating = rating?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 },
++        rating = parseImdbRating(rating)?.toDouble(),
+         available = available,
+         seasonPoster = (seasonPoster ?: seasonPosterPath)?.trim()?.takeIf { it.isNotBlank() },
+         imdbId = (imdbId as? String)?.trim()?.takeIf { IMDB_ID.matches(it) },
+@@ -93,6 +93,15 @@ fun VideoDto.toDomain(episodeLabel: String = "Episode"): Video {
+     )
+ }
+ 
++internal fun parseImdbRating(raw: Any?): Float? {
++    val rating = when (raw) {
++        is Number -> raw.toFloat()
++        is String -> raw.trim().removeSuffix("/10").trim().replace(',', '.').toFloatOrNull()
++        else -> null
++    }
++    return rating?.takeIf { it > 0f && it <= 10f }
++}
++
+ private val IMDB_ID = Regex("tt\\d+")
+ private val RUNTIME_HOURS = Regex("(\\d+)\\s*h")
+ private val RUNTIME_MINUTES = Regex("(\\d+)\\s*m(?:in)?")
 diff --git a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListEpisodeMappingService.kt b/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListEpisodeMappingService.kt
 index 8c78416..4407e77 100644
 --- a/app/src/main/java/com/nuvio/tv/data/mdblist/MdbListEpisodeMappingService.kt
@@ -528,6 +621,41 @@ index f5a1c8a..e11e5c1 100644
      suspend fun revokeToken(
          @Body body: TraktRevokeRequestDto
      ): Response<Unit>
+diff --git a/app/src/main/java/com/nuvio/tv/data/remote/dto/CatalogResponseDto.kt b/app/src/main/java/com/nuvio/tv/data/remote/dto/CatalogResponseDto.kt
+index 83c5c0c..e0b82a5 100644
+--- a/app/src/main/java/com/nuvio/tv/data/remote/dto/CatalogResponseDto.kt
++++ b/app/src/main/java/com/nuvio/tv/data/remote/dto/CatalogResponseDto.kt
+@@ -19,7 +19,7 @@ data class MetaPreviewDto(
+     @Json(name = "logo") val logo: String? = null,
+     @Json(name = "description") val description: String? = null,
+     @Json(name = "releaseInfo") val releaseInfo: String? = null,
+-    @Json(name = "imdbRating") val imdbRating: String? = null,
++    @Json(name = "imdbRating") val imdbRating: Any? = null,
+     @Json(name = "genres") val genres: List<String>? = null,
+     @Json(name = "runtime") val runtime: String? = null,
+     @Json(name = "status") val status: String? = null,
+diff --git a/app/src/main/java/com/nuvio/tv/data/remote/dto/MetaResponseDto.kt b/app/src/main/java/com/nuvio/tv/data/remote/dto/MetaResponseDto.kt
+index 6521d8f..8ca9cfe 100644
+--- a/app/src/main/java/com/nuvio/tv/data/remote/dto/MetaResponseDto.kt
++++ b/app/src/main/java/com/nuvio/tv/data/remote/dto/MetaResponseDto.kt
+@@ -22,7 +22,7 @@ data class MetaDto(
+     @Json(name = "releaseInfo") val releaseInfo: String? = null,
+     @Json(name = "released") val released: String? = null,
+     @Json(name = "status") val status: String? = null,
+-    @Json(name = "imdbRating") val imdbRating: String? = null,
++    @Json(name = "imdbRating") val imdbRating: Any? = null,
+     @Json(name = "imdb_id") val imdbId: String? = null,
+     @Json(name = "slug") val slug: String? = null,
+     @Json(name = "genres") val genres: List<String>? = null,
+@@ -95,7 +95,7 @@ data class VideoDto(
+     @Json(name = "overview") val overview: String? = null,
+     @Json(name = "description") val description: String? = null,
+     @Json(name = "runtime") val runtime: String? = null,
+-    @Json(name = "rating") val rating: String? = null,
++    @Json(name = "rating") val rating: Any? = null,
+     @Json(name = "available") val available: Boolean? = null,
+     @Json(name = "seasonPoster") val seasonPoster: String? = null,
+     @Json(name = "season_poster_path") val seasonPosterPath: String? = null,
 diff --git a/app/src/main/java/com/nuvio/tv/data/remote/dto/trakt/TraktAuthDtos.kt b/app/src/main/java/com/nuvio/tv/data/remote/dto/trakt/TraktAuthDtos.kt
 index 90e7e82..77c7130 100644
 --- a/app/src/main/java/com/nuvio/tv/data/remote/dto/trakt/TraktAuthDtos.kt
@@ -558,6 +686,18 @@ index 90e7e82..77c7130 100644
  )
  
  @JsonClass(generateAdapter = true)
+diff --git a/app/src/main/java/com/nuvio/tv/data/repository/MetaRepositoryImpl.kt b/app/src/main/java/com/nuvio/tv/data/repository/MetaRepositoryImpl.kt
+index e71e72a..f9a0d2e 100644
+--- a/app/src/main/java/com/nuvio/tv/data/repository/MetaRepositoryImpl.kt
++++ b/app/src/main/java/com/nuvio/tv/data/repository/MetaRepositoryImpl.kt
+@@ -893,6 +893,7 @@ internal fun Meta.withEpisodesFrom(source: Meta): Meta = copy(
+     logo = logo?.takeIf { it.isNotBlank() } ?: source.logo,
+     description = description?.takeIf { it.isNotBlank() } ?: source.description,
+     imdbId = imdbId?.takeIf { it.isNotBlank() } ?: source.imdbId,
++    imdbRating = imdbRating ?: source.imdbRating,
+     videos = source.videos,
+     seasonPosters = source.seasonPosters + seasonPosters,
+     hasVideos = source.hasVideos
 diff --git a/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt b/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt
 index 8386972..942dd85 100644
 --- a/app/src/main/java/com/nuvio/tv/data/repository/StreamRepositoryImpl.kt
@@ -813,6 +953,102 @@ index aced1fe..280b59f 100644
 -        val PIN_PATTERN = Regex("[A-Za-z0-9]{4,12}")
 -    }
  }
+diff --git a/app/src/main/java/com/nuvio/tv/ui/components/StreamBadgeChips.kt b/app/src/main/java/com/nuvio/tv/ui/components/StreamBadgeChips.kt
+index 22550d3..d97396b 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/components/StreamBadgeChips.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/components/StreamBadgeChips.kt
+@@ -106,7 +106,7 @@ fun StreamBadgeChips(
+ ) {
+     val imageBadges = remember(badges) { badges.filter { it.imageURL.isNotBlank() } }
+     val labelBadges = remember(badges) {
+-        badges.filter { it.imageURL.isBlank() && it.name.isNotBlank() && it.tagStyle == StreamBadge.STYLE_LABEL }
++        badges.filter { it.imageURL.isBlank() && it.name.isNotBlank() }
+     }
+     val sizeBytes = fileSizeBytes.takeIf { showFileSizeBadge }
+     if (imageBadges.isEmpty() && labelBadges.isEmpty() && sizeBytes == null) return
+@@ -206,6 +206,11 @@ private fun StreamLabelBadgeChip(badge: StreamBadge) {
+ 
+ @Composable
+ internal fun StreamImportedBadgeChip(badge: StreamBadge, crossfade: Boolean = false) {
++    val failed = remember(badge.imageURL) { androidx.compose.runtime.mutableStateOf(false) }
++    if (badge.imageURL.isBlank() || failed.value) {
++        StreamLabelBadgeChip(badge)
++        return
++    }
+     val context = LocalContext.current
+     val density = LocalDensity.current
+     val backgroundColor = remember(badge.tagColor, badge.tagStyle) {
+@@ -255,6 +260,7 @@ internal fun StreamImportedBadgeChip(badge: StreamBadge, crossfade: Boolean = fa
+         AsyncImage(
+             model = imageRequest,
+             imageLoader = getBadgeImageLoader(context),
++            onError = { failed.value = true },
+             contentDescription = badge.name,
+             modifier = Modifier
+                 .height(NuvioTheme.spacing.lg)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsScreen.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsScreen.kt
+index b1c46d7..7e2b903 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsScreen.kt
+@@ -2205,9 +2205,9 @@ private fun MetaDetailsContent(
+             detailImdbRatingsVisibility.showEpisodeRating(isWatched)
+         }
+     }
++    val visibleMdbListRatings = mdbListRatings?.takeIf { isMdbListRatingsActive && !it.isEmpty() }
+     val showStandardOverallRatings = overallRatingsVisibility
+-        .showStandardDetailRatings(isMdbListRatingsActive)
+-    val visibleMdbListRatings = mdbListRatings.takeIf { isMdbListRatingsActive }
++        .showStandardDetailRatings(visibleMdbListRatings?.imdb != null)
+     val hasRatingsSection = isTvShow && showEpisodeImdbRatings
+     val strTabCast = stringResource(R.string.detail_tab_cast)
+     val strTabRatings = stringResource(R.string.detail_tab_ratings)
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
+index af27c55..3fbd6ad 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/MetaDetailsViewModel.kt
+@@ -996,7 +996,8 @@ class MetaDetailsViewModel @Inject constructor(
+             description = enrichment.description,
+             releaseInfo = enrichment.releaseInfo,
+             status = enrichment.status,
+-            imdbRating = enrichment.rating?.toFloat(),
++            imdbRating = null,
++            imdbId = resolveMetaLookupId(itemId, itemType).takeIf { it.startsWith("tt") },
+             genres = enrichment.genres,
+             runtime = enrichment.runtimeMinutes?.toString(),
+             director = enrichment.director,
+@@ -1158,6 +1159,9 @@ class MetaDetailsViewModel @Inject constructor(
+         // progress wait below, which can take long or never finish if the sync keeps failing.
+         if (!isServerItem) {
+             loadEpisodeRatingsAsync(enriched)
++            if (enriched.imdbRating == null && cachedMdbListRatings?.ratings?.imdb == null) {
++                viewModelScope.launch { loadMissingImdbRating(enriched) }
++            }
+             if (cachedMdbListRatings == null) viewModelScope.launch { loadMDBListRatings(enriched) }
+         }
+ 
+@@ -1565,6 +1569,22 @@ class MetaDetailsViewModel @Inject constructor(
+ 
+     private class CachedMdbListRatings(val ratings: MDBListRatings, val order: List<String>)
+ 
++    private suspend fun loadMissingImdbRating(meta: Meta) {
++        val imdbId = extractImdbId(meta.imdbId) ?: extractImdbId(meta.id)
++            ?: extractImdbId(resolveMetaLookupId(itemId, itemType)) ?: return
++        val cached = metaRepository.getCachedMeta(meta.apiType, imdbId)
++        val rating = cached?.imdbRating ?: kotlinx.coroutines.withTimeoutOrNull(5000L) {
++            val result = metaRepository.getMetaFromAllAddons(meta.apiType, imdbId)
++                .first { it !is NetworkResult.Loading }
++            (result as? NetworkResult.Success)?.data?.imdbRating
++        } ?: return
++        _uiState.update { state ->
++            val current = state.meta
++            if (current == null || current.id != meta.id || current.imdbRating != null) state
++            else state.copy(meta = current.copy(imdbRating = rating))
++        }
++    }
++
+     private suspend fun loadMDBListRatings(meta: Meta) {
+         val settings = mdbListSettingsDataStore.settings.first()
+         val isMdbListActive = mdbListRepository.isAvailable(settings)
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
 index 9f1801f..f331a79 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
@@ -965,10 +1201,10 @@ index 9f1801f..f331a79 100644
                      val nextDb = currentDb - 1
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
 new file mode 100644
-index 0000000..23c7fa3
+index 0000000..239ce5f
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/DubAlignment.kt
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,194 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import com.nuvio.tv.ui.screens.player.audiosync.PlaybackPcmListener
@@ -982,6 +1218,7 @@ index 0000000..23c7fa3
 +/** Compares short-lived energy changes only. No samples are retained. */
 +internal class DubAlignment {
 +    @Volatile var speech: DubSpeechTracker? = null
++    @Volatile var useMpvHistory = false
 +    private inner class Energy(private val primaryTrack: Boolean) : PlaybackPcmListener {
 +        override fun wantsDialoguePcm() = enabled && speech != null
 +        override fun onDialoguePcm(mono: FloatArray, frames: Int, sampleRate: Int, mediaTimeUs: Long) {
@@ -1013,7 +1250,8 @@ index 0000000..23c7fa3
 +                power += (mono[i] * mono[i]).toDouble()
 +                samples++
 +            }
-+            if (history.size > 2000) history.keys.removeAll { it < bucket - 1680 }
++            val retention = if (useMpvHistory) 4000 else 1680
++            if (history.size > retention + 320) history.keys.removeAll { it < bucket - retention }
 +        }
 +
 +        @Synchronized fun snapshot(): Map<Long, Double> {
@@ -1079,7 +1317,7 @@ index 0000000..23c7fa3
 +    }
 +
 +    /** A positive result means the matching event is later in the dub file. */
-+    fun estimate(now: Long, videoMs: Long, audioMs: Long, rate: Double = 1.0): Int? {
++    fun estimate(now: Long, videoMs: Long, audioMs: Long, rate: Double = 1.0, strict: Boolean = false): Int? {
 +        confirmed = null
 +        if (!reference.enabled || now - lastCheck < 3500) return null
 +        lastCheck = now
@@ -1145,7 +1383,7 @@ index 0000000..23c7fa3
 +            return null
 +        }
 +        report("Alignment: candidate=$shift ms score=${(scores[best] * 100).toInt()} margin=${((scores[best] - alternative) * 100).toInt()} overlap=$maxOverlap")
-+        if (scores[best] < 0.44 || scores[best] - alternative < 0.12) {
++        if (scores[best] < (if (strict) 0.56 else 0.44) || scores[best] - alternative < 0.12) {
 +            status = "Güvenilir eşleşme bulunamadı"
 +            return null
 +        }
@@ -1569,12 +1807,32 @@ index 0000000..6c45919
 +        return if (count >= MIN_OVERLAP && aa > 6 && bb > 6) sum / sqrt(aa * bb) else 0f
 +    }
 +}
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ExoStreamFormatHint.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ExoStreamFormatHint.kt
+new file mode 100644
+index 0000000..21a238e
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ExoStreamFormatHint.kt
+@@ -0,0 +1,14 @@
++package com.nuvio.tv.ui.screens.player
++
++/** Only standalone format labels count. A title containing "HLS" is not sufficient. */
++internal fun exoAdaptiveTypeHint(description: String?): String? {
++    val labels = description.orEmpty().split('•', '·', '|', '\n', '\r', ',')
++        .map { it.trim().lowercase() }
++    val hls = labels.any { it == "hls" || it == "m3u8" }
++    val dash = labels.any { it == "dash" || it == "mpd" }
++    return when {
++        hls && !dash -> "hls"
++        dash && !hls -> "dash"
++        else -> null
++    }
++}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
 new file mode 100644
-index 0000000..7457d46
+index 0000000..799be62
 --- /dev/null
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/ManualDub.kt
-@@ -0,0 +1,1057 @@
+@@ -0,0 +1,1121 @@
 +package com.nuvio.tv.ui.screens.player
 +
 +import androidx.compose.runtime.getValue
@@ -1854,6 +2112,10 @@ index 0000000..7457d46
 +    private var sync: Job? = null
 +    private var auxiliary: ExoPlayer? = null
 +    private var referencePlayer: ExoPlayer? = null
++    private var mpvProbe: Job? = null
++    private var mpvReferenceMime: String? = null
++    private var mpvProbeAttempted = false
++    private var mpvGuard = MpvDubCorrectionGuard()
 +    private var referenceFailed by mutableStateOf(false)
 +    private var referenceStart = 0L
 +    private var nextReference = 0L
@@ -1887,6 +2149,7 @@ index 0000000..7457d46
 +    fun onVideoSeek() {
 +        val player = auxiliary ?: return
 +        if (waitingForLanguage || blocked) return
++        if (originalMpv != null) mpvGuard.resetSamples()
 +        setSyncWindow(false)
 +        rateTracker.reset()
 +        if (canAnalyze) referenceFailed = false
@@ -1963,6 +2226,7 @@ index 0000000..7457d46
 +        }
 +        if (choice == index && active != null) return
 +        if (choice != index) {
++            if (originalMpv != null) mpvGuard = MpvDubCorrectionGuard()
 +            schedule.restart()
 +            resetRate()
 +            lastCorrection = null
@@ -2075,6 +2339,8 @@ index 0000000..7457d46
 +    }
 +
 +    private fun releaseReference() {
++        mpvProbe?.cancel()
++        mpvProbe = null
 +        val player = referencePlayer
 +        referencePlayer = null
 +        player?.release()
@@ -2091,13 +2357,15 @@ index 0000000..7457d46
 +        }
 +        val current = referencePlayer
 +        if (current != null) {
-+            if (!referenceRetry && !verifiedReference && now - referenceStart >= 20_000L) {
++            if (!referenceRetry && !verifiedReference && now - referenceStart >= 20_000L &&
++                (originalMpv == null || !alignment.hasReference)) {
 +                // Start a fresh reference at the current position without interrupting the video.
 +                referenceRetry = true
 +                releaseReference()
-+                alignment.reset(true, keepWide = true)
++                alignment.reset(true, keepWide = originalMpv == null)
 +                android.util.Log.i("ManualDub", "MPV reference retry")
-+            } else if (now - referenceStart > 60000 && !wideSearch || current.playbackState == Player.STATE_ENDED) {
++            } else if ((originalMpv == null && now - referenceStart > 60000 && !wideSearch) ||
++                current.playbackState == Player.STATE_ENDED) {
 +                releaseReference()
 +                nextReference = now + 15000
 +            } else {
@@ -2107,6 +2375,7 @@ index 0000000..7457d46
 +            return
 +        }
 +        if (now < nextReference) return
++        if (mpvProbe != null) return
 +        val url = controller.currentStreamUrl
 +        if (!url.startsWith("https://") && !url.startsWith("http://")) {
 +            referenceFailed = true
@@ -2118,6 +2387,22 @@ index 0000000..7457d46
 +        player.addListener(object : Player.Listener {
 +            override fun onPlayerError(error: PlaybackException) {
 +                if (referencePlayer !== player) return
++                if (originalMpv != null && !mpvProbeAttempted &&
++                    (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
++                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED)) {
++                    mpvProbeAttempted = true
++                    releaseReference()
++                    alignment.reset(true)
++                    mpvProbe = controller.scope.launch {
++                        val mime = PlayerMediaSourceFactory.probeNetworkMimeType(url, controller.currentHeaders)
++                        if (originalMpv == null || !analyzing || controller.currentStreamUrl != url) return@launch
++                        mpvReferenceMime = mime ?: MimeTypes.APPLICATION_M3U8
++                        mpvProbe = null
++                        nextReference = 0L
++                        android.util.Log.i("ManualDub", "MPV reference format retry: $mpvReferenceMime")
++                    }
++                    return
++                }
 +                android.util.Log.w("ManualDub", "MPV reference unavailable: ${error.errorCodeName}")
 +                referenceFailed = true
 +                releaseReference()
@@ -2128,7 +2413,7 @@ index 0000000..7457d46
 +                context = controller.context,
 +                url = url,
 +                headers = controller.currentHeaders,
-+                mimeTypeOverride = controller.currentStreamMimeType,
++                mimeTypeOverride = mpvReferenceMime ?: controller.currentStreamMimeType,
 +                responseHeaders = controller.currentStreamResponseHeaders,
 +                clearKeys = controller.currentClearKeys
 +            )
@@ -2154,6 +2439,7 @@ index 0000000..7457d46
 +        auxiliary = player
 +        original = main
 +        originalMpv = mpv
++        alignment.useMpvHistory = mpv != null
 +        originalMpvMute = mpv?.isAudioMuted() == true
 +        originalVolume = main?.volume ?: 1f
 +        pauseForLoad()
@@ -2269,6 +2555,7 @@ index 0000000..7457d46
 +            var warned = false
 +            var nextSpeechCheck = 0L
 +            var priorSpeech: Int? = null
++            var priorWide: Int? = null
 +            while (auxiliary === player) {
 +                val now = android.os.SystemClock.elapsedRealtime()
 +                if (blocked) {
@@ -2395,7 +2682,7 @@ index 0000000..7457d46
 +                            recoveryHoldUntil = 0L
 +                            resumeMain()
 +                            feedback = "Etkin · ${requested?.title ?: options.firstOrNull()?.title.orEmpty()}"
-+                            if (analyzing) alignment.reset(true, keepWide = true)
++                            if (analyzing) alignment.reset(true, keepWide = mpv == null)
 +                            lastSampleAt = 0L
 +                        }
 +                        if (active == null) {
@@ -2442,14 +2729,19 @@ index 0000000..7457d46
 +                                unmatchedMs += (now - lastSampleAt).coerceIn(0L, 250L)
 +                            }
 +                            lastSampleAt = now
-+                            var shift = alignment.estimate(now, videoPosition, target, ratio)
++                            // MPV's separate decoder can start seconds after the video. Compare
++                            // the same completed interval in both tracks, not two wall clocks.
++                            val referencePosition = if (mpv != null) referencePlayer?.currentPosition else null
++                            val sampleVideo = referencePosition?.coerceIn(0L, videoPosition) ?: videoPosition
++                            val sampleAudio = target - ((videoPosition - sampleVideo) * ratio).roundToLong()
++                            var shift = alignment.estimate(now, sampleVideo, sampleAudio, ratio, strict = mpv != null)
 +                            val confirmed = alignment.confirmed
 +                            val speech = alignment.speech
 +                            if (speech != null && confirmed == null && now - measurementStart >= 21_000L &&
 +                                now >= nextSpeechCheck) {
 +                                nextSpeechCheck = now + 3500L
 +                                val match = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-+                                    speech.estimate(videoPosition, target)
++                                    speech.estimate(sampleVideo, sampleAudio)
 +                                }
 +                                if (auxiliary !== player || alignment.speech !== speech || pendingSeekAt != null) continue
 +                                val prior = priorSpeech
@@ -2472,12 +2764,15 @@ index 0000000..7457d46
 +                                }
 +                                nextWideCheck = now + 3500L
 +                                alignment.reportWideSearch()
-+                                val samples = alignment.wideSnapshot(videoPosition, target)
++                                val samples = alignment.wideSnapshot(sampleVideo, sampleAudio)
 +                                val match = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
 +                                    DubWideMatcher.match(samples.first, samples.second)
 +                                }
 +                                if (auxiliary !== player || !analyzing || pendingSeekAt != null || !wideSearch) continue
-+                                if (match != null) {
++                                val previousWide = priorWide
++                                priorWide = match
++                                if (match != null && (mpv == null ||
++                                    (previousWide != null && abs(previousWide - match) <= 80))) {
 +                                    shift = match
 +                                    rateTracker.reset()
 +                                    android.util.Log.i("ManualDub", "Wide alignment: $match ms")
@@ -2492,6 +2787,13 @@ index 0000000..7457d46
 +                                android.util.Log.w("ManualDub", "No verified match after 30 seconds of playback")
 +                            }
 +                            if (confirmed != null) {
++                                priorWide = null
++                                if (mpv != null) {
++                                    mpvGuard.verify(confirmed)?.let { verified ->
++                                        showSyncNotice("Senkron doğrulandı · $verified ms")
++                                        android.util.Log.i("ManualDub", "MPV correction verified: $verified ms")
++                                    }
++                                }
 +                                verifiedReference = true
 +                                nextWideCheck = now + 12_000L
 +                                if (wideSearch) {
@@ -2499,7 +2801,7 @@ index 0000000..7457d46
 +                                    schedule.finishSearch()
 +                                }
 +                                val rate = if (fittedRatio == null && frameRate == DubFrameRate.NORMAL)
-+                                    rateTracker.observe(videoPosition, target + confirmed, autoRate) else null
++                                    rateTracker.observe(sampleVideo, sampleAudio + confirmed, autoRate) else null
 +                                if (rate != null) {
 +                                    fittedOffset += videoPosition * (autoRate - rate)
 +                                    autoRate = rate
@@ -2507,7 +2809,9 @@ index 0000000..7457d46
 +                                    android.util.Log.i("ManualDub", "Automatic FPS: $rate")
 +                                }
 +                            }
++                            if (mpv != null) shift = mpvGuard.observe(shift, now)
 +                            if (shift != null && syncOptions.continuous && abs(shift) <= 240 && abs(drift) <= 100) {
++                                if (mpv != null) mpvGuard.applied(shift)
 +                                // Steer towards the new target without flushing the audio decoder.
 +                                fittedOffset += shift
 +                                lastCorrection = shift
@@ -2520,13 +2824,27 @@ index 0000000..7457d46
 +                            }
 +                            if (shift != null) {
 +                                priorSpeech = null
++                                priorWide = null
 +                                // A cut changes the offset. Never estimate playback speed across it.
 +                                rateTracker.reset()
 +                                fittedOffset += shift
 +                                lastCorrection = shift
-+                                showSyncNotice("Senkron düzeltildi · $shift ms")
++                                if (mpv != null) {
++                                    mpvGuard.applied(shift)
++                                } else {
++                                    showSyncNotice("Senkron düzeltildi · $shift ms")
++                                }
 +                                android.util.Log.i("ManualDub", "Automatic alignment: $shift ms")
-+                                setSyncWindow(false)
++                                if (mpv != null && referencePlayer != null) {
++                                    // Do not reopen the original stream for each dub correction.
++                                    alignment.reset(true)
++                                    wideSearch = false
++                                    measurementStart = now
++                                    nextWideCheck = 0L
++                                    verifiedReference = true
++                                } else {
++                                    setSyncWindow(false)
++                                }
 +                                schedule.verify()
 +                                player.pause()
 +                                pendingSeekAt = now
@@ -2586,6 +2904,10 @@ index 0000000..7457d46
 +    }
 +
 +    fun stop() {
++        alignment.useMpvHistory = false
++        mpvGuard = MpvDubCorrectionGuard()
++        mpvReferenceMime = null
++        mpvProbeAttempted = false
 +        blocked = false
 +        if (auxiliary != null) android.util.Log.i("ManualDub", "Stopping external audio")
 +        releaseReference()
@@ -2632,6 +2954,61 @@ index 0000000..7457d46
 +    }
 +}
 +
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvDubCorrectionGuard.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvDubCorrectionGuard.kt
+new file mode 100644
+index 0000000..1d5f24a
+--- /dev/null
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvDubCorrectionGuard.kt
+@@ -0,0 +1,49 @@
++package com.nuvio.tv.ui.screens.player
++
++import kotlin.math.abs
++
++/** A new MPV reference decoder may start at a different HLS segment after a seek. */
++internal class MpvDubCorrectionGuard {
++    private var candidate: Int? = null
++    private var firstAt = 0L
++    private var previousAt = 0L
++    private var count = 0
++    private var pendingVerification: Int? = null
++    private var hasLock = false
++
++    fun resetSamples() {
++        candidate = null
++        count = 0
++        pendingVerification = null
++    }
++
++    fun observe(shift: Int?, now: Long): Int? {
++        if (shift == null) return null
++        val previous = candidate
++        if (previous == null || abs(previous - shift) > 80 || now - previousAt > 8000) {
++            candidate = shift
++            count = 1
++            firstAt = now
++        } else {
++            count++
++        }
++        previousAt = now
++        val requireIndependentWindow = hasLock && abs(shift) >= 250
++        if (requireIndependentWindow && (count < 5 || now - firstAt < 14000)) return null
++        if (abs(shift) >= 250 && !hasLock && count < 2) return null
++        return shift
++    }
++
++    fun applied(shift: Int) {
++        resetSamples()
++        pendingVerification = shift
++    }
++
++    fun verify(remaining: Int): Int? {
++        if (abs(remaining) > 100) return null
++        hasLock = true
++        val verified = pendingVerification
++        pendingVerification = null
++        return verified
++    }
++}
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvObservedState.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/MpvObservedState.kt
 new file mode 100644
 index 0000000..fa40ba9
@@ -3266,18 +3643,40 @@ index 81f7ef5..668b572 100644
  data class MpvTrackSnapshot(
      val audioTracks: List<MpvTrack>,
      val subtitleTracks: List<MpvTrack>
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerBadges.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerBadges.kt
+index 08849c1..96f31cf 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerBadges.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerBadges.kt
+@@ -41,14 +41,14 @@ internal fun rememberPlayerBadges(viewModel: PlayerViewModel, uiState: PlayerUiS
+     // Collapse whitespace so \n in stream names doesn't break single-line regex patterns.
+     val metaCandidates = listOfNotNull(
+         streamFilename?.trim()?.takeIf { it.isNotBlank() },
+-        uiState.currentStreamName?.trim()?.takeIf { it.isNotBlank() }
++        uiState.currentStreamName?.trim()?.takeIf { it.isNotBlank() },
++        uiState.currentStreamDescription?.trim()?.takeIf { it.isNotBlank() }
+     )
+     // Refine decoder text with details the decoder can't report (Atmos in MKV, DTS-HD MA vs HRA,
+     // HDR10+) before group exclusion runs, so those badges aren't lost.
+     val playbackCandidate = refinePlaybackText(text, metaCandidates).takeIf { it.isNotBlank() }
+     return remember(playbackCandidate, metaCandidates, filters) {
+         StreamBadgeMatcher.matchedPlayerBadges(playbackCandidate, metaCandidates, filters)
+-            .filter { it.imageURL.isNotBlank() }
+     }
+ }
+ 
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt
-index 1ecc476..dfb2af0 100644
+index 1ecc476..8b0af30 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerMediaSourceFactory.kt
-@@ -68,13 +68,16 @@ import javax.net.ssl.SSLContext
+@@ -68,13 +68,17 @@ import javax.net.ssl.SSLContext
  import javax.net.ssl.TrustManager
  import javax.net.ssl.X509TrustManager
  
 -internal class PlayerMediaSourceFactory(private val context: Context) {
 +internal class PlayerMediaSourceFactory(
 +    private val context: Context,
-+    private val handleRateLimitExternally: Boolean = false
++    private val handleRateLimitExternally: Boolean = false,
++    private val primaryVideo: Boolean = false
 +) {
      private var customExtractorsFactory: ExtractorsFactory? = null
      private var customSubtitleParserFactory: SubtitleParser.Factory? = null
@@ -3285,22 +3684,29 @@ index 1ecc476..dfb2af0 100644
      // player wrap them too, given the stream url.
      @Volatile private var bdavExtractorsWrapper: ((ExtractorsFactory, String) -> ExtractorsFactory)? = null
 -    private val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy()
-+    private val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy(handleRateLimitExternally)
++    private val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy(handleRateLimitExternally, primaryVideo)
  
      @Volatile private var currentVodCacheUrl: String? = null
      @Volatile private var currentVodCacheResolvedUrl: String? = null
-@@ -1363,7 +1366,9 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
+@@ -1363,7 +1367,10 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
      }
  }
  
 -private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6) {
 +private class PlayerLoadErrorHandlingPolicy(
-+    private val handleRateLimitExternally: Boolean
++    private val handleRateLimitExternally: Boolean,
++    private val primaryVideo: Boolean
 +) : DefaultLoadErrorHandlingPolicy(6) {
      override fun getFallbackSelectionFor(
          fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
          loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
-@@ -1394,7 +1399,7 @@ private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6)
+@@ -1391,10 +1398,13 @@ private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6)
+     }
+ 
+     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
++        if (primaryVideo && loadErrorInfo.exception.findCause<java.net.UnknownHostException>() != null) {
++            return C.TIME_UNSET
++        }
          val httpException = loadErrorInfo.exception.findCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
          if (httpException != null) {
              val code = httpException.responseCode
@@ -3310,10 +3716,22 @@ index 1ecc476..dfb2af0 100644
              }
          }
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
-index 682c6b7..48c5e91 100644
+index 682c6b7..9e717fe 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
-@@ -360,6 +360,7 @@ class PlayerRuntimeController(
+@@ -200,7 +200,10 @@ class PlayerRuntimeController(
+     internal val rememberedAudioLanguage: String? = navigationArgs.rememberedAudioLanguage
+     internal val rememberedAudioName: String? = navigationArgs.rememberedAudioName
+     internal val cloudSessionToken: String? = navigationArgs.cloudSessionToken
+-    internal val mediaSourceFactory = PlayerMediaSourceFactory(context.applicationContext).apply {
++    internal val mediaSourceFactory = PlayerMediaSourceFactory(
++        context.applicationContext,
++        primaryVideo = true
++    ).apply {
+         onStreamRedirected = { requestedUrl, resolvedUrl -> handleStreamRedirect(requestedUrl, resolvedUrl) }
+     }
+ 
+@@ -360,6 +363,7 @@ class PlayerRuntimeController(
          )
      )
      val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -3321,7 +3739,7 @@ index 682c6b7..48c5e91 100644
  
      init {
          scope.launch {
-@@ -935,6 +936,7 @@ class PlayerRuntimeController(
+@@ -935,6 +939,7 @@ class PlayerRuntimeController(
      }
  
      fun onCleared() {
@@ -3329,11 +3747,67 @@ index 682c6b7..48c5e91 100644
          playerSession.close()
          stopServerPlayback()
          cancelStreamFallback()
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerErrorRecovery.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerErrorRecovery.kt
+index 48e7024..854a0dc 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerErrorRecovery.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerErrorRecovery.kt
+@@ -82,6 +82,7 @@ internal fun PlayerRuntimeController.attemptStartupRecovery(
+  * Decoder-init and DRM errors are considered fatal.
+  */
+ internal fun isRetryablePlaybackError(error: PlaybackException): Boolean {
++    if (error.findCause<java.net.UnknownHostException>() != null) return false
+     return when (error.errorCode) {
+         // --- Source / IO errors (the 2xxx range) ---
+         PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+@@ -186,6 +187,9 @@ internal fun PlaybackException.findInvalidResponseCodeException(): HttpDataSourc
+ 
+ @androidx.annotation.OptIn(UnstableApi::class)
+ internal fun PlaybackException.toDisplayMessage(context: android.content.Context): String {
++    if (findCause<java.net.UnknownHostException>() != null) {
++        return context.getString(com.nuvio.tv.R.string.player_error_stream_unavailable).trim()
++    }
+     val responseException = findInvalidResponseCodeException()
+     if (responseException != null) {
+         val code = responseException.responseCode
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
-index 447f878..3e3ce03 100644
+index 447f878..308d29d 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
-@@ -945,6 +945,7 @@ internal fun PlayerRuntimeController.initializePlayer(
+@@ -109,7 +109,8 @@ internal data class StartupSubtitlePreparation(
+ 
+ private suspend fun PlayerRuntimeController.resolveCurrentStreamMimeType(
+     url: String,
+-    headers: Map<String, String>
++    headers: Map<String, String>,
++    useExoHints: Boolean
+ ) {
+     currentStreamMimeType?.let { resolvedMimeType ->
+         Log.d(
+@@ -124,6 +125,13 @@ private suspend fun PlayerRuntimeController.resolveCurrentStreamMimeType(
+         filename = currentFilename,
+         responseHeaders = currentStreamResponseHeaders
+     )
++    if (currentStreamMimeType == null && useExoHints) {
++        val hint = exoAdaptiveTypeHint(currentStreamDescription)
++        currentStreamMimeType = PlayerMediaSourceFactory.mimeTypeFromDeclaredType(hint)
++        if (currentStreamMimeType != null) {
++            Log.i(PlayerRuntimeController.TAG, "Exo stream format hint: $hint")
++        }
++    }
+     Log.d(
+         PlayerRuntimeController.TAG,
+         "Resolved stream mimeType=${currentStreamMimeType ?: "unknown"} for url=$url"
+@@ -320,7 +328,8 @@ internal fun PlayerRuntimeController.initializePlayer(
+ 
+             resolveCurrentStreamMimeType(
+                 url = url,
+-                headers = headers
++                headers = headers,
++                useExoHints = effectiveInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER
+             )
+             resolveClipPlaylist(url = url, headers = headers, engine = effectiveInternalPlayerEngine)
+ 
+@@ -945,6 +954,7 @@ internal fun PlayerRuntimeController.initializePlayer(
              // ── Renderers Factory (Combining Libass offsets + Audio Gain + Video Fallback) ──
              val renderersFactory = SubtitleOffsetRenderersFactory(
                  context = context,
@@ -3341,7 +3815,7 @@ index 447f878..3e3ce03 100644
                  subtitleDelayUsProvider = { subtitleDelayUs.get() + streamSubtitleDelayUs.get() },
                  audioDelayUsProvider = audioDelayUs::get,
                  shouldNormalizeCuePositionProvider = { true },
-@@ -1239,6 +1240,7 @@ internal fun PlayerRuntimeController.initializePlayer(
+@@ -1239,6 +1249,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                          reason: Int
                      ) {
                          if (isReleasingPlayer || reason != Player.DISCONTINUITY_REASON_SEEK) return
@@ -3349,7 +3823,7 @@ index 447f878..3e3ce03 100644
                          // Holding the seek button emits a discontinuity per step, and reading the
                          // span set on each one is real work on a cache holding thousands of spans.
                          val seekedToMs = newPosition.positionMs
-@@ -2147,7 +2149,9 @@ internal fun resolvePreferredAudioLanguages(
+@@ -2147,7 +2158,9 @@ internal fun resolvePreferredAudioLanguages(
              AudioLanguageOption.DEFAULT,
              AudioLanguageOption.DEVICE,
              SUBTITLE_LANGUAGE_FORCED -> null
@@ -3360,7 +3834,7 @@ index 447f878..3e3ce03 100644
              else -> normalized
          }
      }
-@@ -2317,6 +2321,7 @@ private const val SEEK_SOURCE_SETTLE_MS = 800L
+@@ -2317,6 +2330,7 @@ private const val SEEK_SOURCE_SETTLE_MS = 800L
  
  private class SubtitleOffsetRenderersFactory(
      context: Context,
@@ -3368,7 +3842,7 @@ index 447f878..3e3ce03 100644
      private val subtitleDelayUsProvider: () -> Long,
      private val audioDelayUsProvider: () -> Long,
      private val shouldNormalizeCuePositionProvider: () -> Boolean,
-@@ -2420,7 +2425,9 @@ private class SubtitleOffsetRenderersFactory(
+@@ -2420,7 +2434,9 @@ private class SubtitleOffsetRenderersFactory(
          // Audio sync hook: tap the base sink so the returned sink stays a PlaybackSpeedAwareAudioSink
          // and buildAudioRenderers keeps installing PlaybackSpeedAwareAudioRenderer.
          val playbackSpeedAwareAudioSink = PlaybackSpeedAwareAudioSink(
@@ -3392,7 +3866,7 @@ index f9bcd75..931b8af 100644
  
      // Preserve current subtitle selection across any rebuild. When the user explicitly
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
-index 9927c5c..94b80cc 100644
+index 9927c5c..c5aaf13 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpv.kt
 @@ -231,6 +231,7 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
@@ -3403,14 +3877,18 @@ index 9927c5c..94b80cc 100644
      unregisterMpvEventRelay()
      runCatching { mpvView?.releasePlayer() }
  }
-@@ -665,6 +666,7 @@ internal fun PlayerRuntimeController.seekPlaybackTo(
+@@ -665,9 +666,10 @@ internal fun PlayerRuntimeController.seekPlaybackTo(
      seekParameters: SeekParameters = SeekParameters.CLOSEST_SYNC,
      exact: Boolean = false
  ) {
 +    manualDub.onVideoSeek()
      if (isUsingMpvEngine()) {
          mpvView?.let { view ->
-             if (exact) view.seekToMsExact(positionMs) else view.seekToMs(positionMs)
+-            if (exact) view.seekToMsExact(positionMs) else view.seekToMs(positionMs)
++            if (exact || manualDub.canRequestSync) view.seekToMsExact(positionMs) else view.seekToMs(positionMs)
+             // Keep subtitle/audio delay sticky during FF/RW seeks.
+             view.setSubtitleDelayMs(mpvSubtitleDelayMs(_uiState.value.subtitleDelayMs))
+             view.setAudioDelayMs(_uiState.value.audioDelayMs)
 diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpvEvents.kt b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpvEvents.kt
 index 07d4e60..f2c0373 100644
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerMpvEvents.kt
@@ -3784,3 +4262,91 @@ index 832ff41..49b8877 100644
                          SettingsActionRow(
                              title = stringResource(R.string.trakt_name),
                              subtitle = traktPresentation.subtitle,
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamScreenViewModel.kt b/app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamScreenViewModel.kt
+index c3f116e..5798071 100644
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamScreenViewModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamScreenViewModel.kt
+@@ -130,7 +130,7 @@ class StreamScreenViewModel @Inject constructor(
+     private var streamFilterExpandJob: Job? = null
+     private var streamFilterFullList: List<Stream> = emptyList()
+     private var streamBadgePresentationRequestId = 0L
+-    private var badgedAddonNames: Set<String> = emptySet()
++    private var badgedStreamKeys: Set<String> = emptySet()
+     private var playbackMetaVideos: List<Video>? = null
+ 
+     private val embeddedStreamGroupName: String by lazy {
+@@ -235,9 +235,9 @@ class StreamScreenViewModel @Inject constructor(
+     }
+ 
+     private fun scheduleStreamBadgePresentation(groups: List<AddonStreams>) {
+-        // Only process addon groups that haven't been badged yet
+-        val newGroups = groups.filter { it.addonName !in badgedAddonNames }
+-        if (newGroups.isEmpty()) return
++        // A repository can publish additional streams after its first provider finishes.
++        val newStreams = groups.flatMap { it.streams }.filter { it.badgeMergeKey() !in badgedStreamKeys }
++        if (newStreams.isEmpty()) return
+ 
+         // Don't cancel a running job — let it finish its current addons.
+         // After it completes, it will check for any new addons that arrived.
+@@ -247,13 +247,11 @@ class StreamScreenViewModel @Inject constructor(
+             // Nothing can match without active filters, so skip rebuilding the
+             // stream lists for every chunk.
+             if (!streamBadgePresentation.hasActiveFilters()) {
+-                badgedAddonNames = badgedAddonNames + newGroups.map { it.addonName }.toSet()
+                 return@launch
+             }
+-            var pending = newGroups
++            var pending = newStreams
+             while (pending.isNotEmpty()) {
+-                val allNewStreams = pending.flatMap { it.streams }
+-                val chunks = allNewStreams.chunked(5)
++                val chunks = pending.chunked(5)
+                 for (chunk in chunks) {
+                     ensureActive()
+                     val chunkGroup = AddonStreams(addonName = "", addonLogo = null, streams = chunk)
+@@ -288,16 +286,22 @@ class StreamScreenViewModel @Inject constructor(
+                         )
+                     }
+                 }
+-                // Mark processed addons as done
+-                badgedAddonNames = badgedAddonNames + pending.map { it.addonName }.toSet()
+-                // Check if new addons arrived while we were processing
+-                val currentAddons = _uiState.value.addonStreams
+-                pending = currentAddons.filter { it.addonName !in badgedAddonNames }
++                badgedStreamKeys = badgedStreamKeys + pending.map { it.badgeMergeKey() }
++                pending = _uiState.value.addonStreams.flatMap { it.streams }
++                    .filter { it.badgeMergeKey() !in badgedStreamKeys }
+             }
+         }
+     }
+ 
+     init {
++        viewModelScope.launch {
++            streamBadgeSettings.map { it.rules }.distinctUntilChanged().drop(1).collect {
++                streamBadgePresentationJob?.cancel()
++                streamBadgePresentationJob = null
++                badgedStreamKeys = emptySet()
++                scheduleStreamBadgePresentation(_uiState.value.addonStreams)
++            }
++        }
+         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+             // Links kept by earlier versions still hold their indexer's API key: take it out.
+             runCatching {
+@@ -429,7 +433,7 @@ class StreamScreenViewModel @Inject constructor(
+         streamBadgePresentationJob?.cancel()
+         streamBadgePresentationRequestId += 1
+         if (forceRefresh || _uiState.value.addonStreams.isEmpty()) {
+-            badgedAddonNames = emptySet()
++            badgedStreamKeys = emptySet()
+         }
+         sourceChipErrorDismissJob?.cancel()
+         val newScope = kotlinx.coroutines.CoroutineScope(viewModelScope.coroutineContext + kotlinx.coroutines.SupervisorJob())
+@@ -1924,7 +1928,7 @@ class StreamScreenViewModel @Inject constructor(
+             videoSize = stream.behaviorHints?.videoSize,
+             addonName = stream.addonName,
+             addonLogo = stream.addonLogo,
+-            streamDescription = stream.description,
++            streamDescription = stream.getDisplayDescription(),
+             fileIdx = stream.getEffectiveFileIdx(),
+             sources = stream.sources,
+             contentLanguage = contentLanguage,
